@@ -7,7 +7,7 @@
  * Mapped 1-to-1 with settings-schema.json via Cinnamon's Settings.ExtensionSettings.
  */
 var DEFAULT_CONFIG = {
-    // Master weather switch & mode ('snow' | 'rain')
+    // Master weather switch & mode ('snow' | 'rain' | 'drizzle')
     weatherEnabled: true,
     weatherMode: 'snow',
 
@@ -26,10 +26,11 @@ var DEFAULT_CONFIG = {
     accumulationMax: 1.0,
     accumulationBuildSeconds: 600.0,
 
-    // Rain parameters
+    // Rain & Drizzle parameters
     rainStreakLength: 1.0,
     rainSplashesEnabled: true,
     rainColorTint: [0.81, 0.89, 0.97],
+    drizzleMistStrength: 0.75,
 
     // Frame rate control (0 = native per-monitor vsync)
     fpsLimit: 0,
@@ -57,7 +58,7 @@ function _toBool(val, fallback) {
 }
 
 function _toWeatherMode(val, fallback) {
-    if (val === 'snow' || val === 'rain') {
+    if (val === 'snow' || val === 'rain' || val === 'drizzle') {
         return val;
     }
     return fallback;
@@ -140,6 +141,7 @@ function getConfig(overrides) {
         rainStreakLength: _clampFinite(pick('rainStreakLength'), 0.4, 2.2, d.rainStreakLength),
         rainSplashesEnabled: _toBool(pick('rainSplashesEnabled'), d.rainSplashesEnabled),
         rainColorTint: parseColorTint(pick('rainColorTint'), d.rainColorTint),
+        drizzleMistStrength: _clampFinite(pick('drizzleMistStrength'), 0.0, 1.0, d.drizzleMistStrength),
         fpsLimit: Math.round(_clampFinite(pick('fpsLimit'), 0, 360, d.fpsLimit)),
         enableAllMonitors: _toBool(pick('enableAllMonitors'), d.enableAllMonitors),
         pauseAllOnFullscreen: _toBool(pick('pauseAllOnFullscreen'), d.pauseAllOnFullscreen),

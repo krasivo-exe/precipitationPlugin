@@ -26,9 +26,10 @@
     },
     "page_rain": {
       "type": "page",
-      "title": "Rain",
+      "title": "Rain & Drizzle",
       "sections": [
-        "section_rain_style"
+        "section_rain_style",
+        "section_drizzle_style"
       ]
     },
     "page_performance": {
@@ -87,11 +88,18 @@
     },
     "section_rain_style": {
       "type": "section",
-      "title": "Rain Appearance",
+      "title": "Rain & Shared Drop Styling",
       "keys": [
         "rain-streak-length",
         "rain-splashes-enabled",
         "rain-color-tint"
+      ]
+    },
+    "section_drizzle_style": {
+      "type": "section",
+      "title": "Atmospheric Drizzle & Mist",
+      "keys": [
+        "drizzle-mist-strength"
       ]
     },
     "section_monitors_fps": {
@@ -131,10 +139,11 @@
     "type": "combobox",
     "default": "snow",
     "description": "Weather mode",
-    "tooltip": "Choose between crisp classic snowfall and angled rain with panel splashes.",
+    "tooltip": "Choose between crisp snowfall, angled rain with panel splashes, or soft atmospheric drizzle with drifting mist.",
     "options": {
       "Snow": "snow",
-      "Rain": "rain"
+      "Rain": "rain",
+      "Drizzle & Mist": "drizzle"
     }
   },
   "density": {
@@ -191,8 +200,8 @@
   "cycle-hotkey": {
     "type": "keybinding",
     "default": "<Super><Alt>w",
-    "description": "Cycle weather mode (Snow -> Rain -> Off)",
-    "tooltip": "Keyboard shortcut to cycle between Snow, Rain, and Off."
+    "description": "Cycle weather mode (Snow -> Rain -> Drizzle -> Off)",
+    "tooltip": "Keyboard shortcut to cycle between Snow, Rain, Drizzle & Mist, and Off."
   },
 
   "flake-size": {
@@ -264,8 +273,17 @@
   "rain-color-tint": {
     "type": "colorchooser",
     "default": "rgb(206,226,248)",
-    "description": "Rain tint",
-    "tooltip": "Tint color for rain streaks and splash highlights."
+    "description": "Rain / drizzle tint",
+    "tooltip": "Tint color for rain streaks, drizzle, mist, and splash highlights."
+  },
+  "drizzle-mist-strength": {
+    "type": "scale",
+    "default": 0.75,
+    "min": 0.0,
+    "max": 1.0,
+    "step": 0.05,
+    "description": "Bottom mist intensity",
+    "tooltip": "Controls the softness and visibility of the drifting atmospheric mist along the bottom edge in Drizzle mode."
   },
 
   "enable-all-monitors": {

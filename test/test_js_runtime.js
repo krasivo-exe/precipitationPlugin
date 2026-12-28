@@ -62,6 +62,12 @@ var rainCfg = Config.getConfig({
 assert(rainCfg.weatherMode === 'rain', 'weatherMode rain should validate');
 assert(Math.abs(rainCfg.rainStreakLength - 1.4) < 1e-6, 'rainStreakLength should validate');
 assert(Math.abs(rainCfg.rainColorTint[2] - 248 / 255) < 1e-4, 'rainColorTint CSS should parse');
+var drizzleCfg = Config.getConfig({
+    weatherMode: 'drizzle',
+    drizzleMistStrength: 0.8
+});
+assert(drizzleCfg.weatherMode === 'drizzle', 'weatherMode drizzle should validate');
+assert(Math.abs(drizzleCfg.drizzleMistStrength - 0.8) < 1e-6, 'drizzleMistStrength should validate');
 var badMode = Config.getConfig({ weatherMode: 'tornado' });
 assert(badMode.weatherMode === 'snow', 'invalid weatherMode should fall back to snow');
 

@@ -161,6 +161,7 @@ class SnowyController {
                 ['rain-streak-length', 'rainStreakLength', onChanged],
                 ['rain-splashes-enabled', 'rainSplashesEnabled', onChanged],
                 ['rain-color-tint', 'rainColorTint', onChanged],
+                ['drizzle-mist-strength', 'drizzleMistStrength', onChanged],
                 ['enable-all-monitors', 'enableAllMonitors', onChanged],
                 ['fps-limit', 'fpsLimit', onChanged],
                 ['pause-all-on-fullscreen', 'pauseAllOnFullscreen', onChanged],
@@ -207,6 +208,7 @@ class SnowyController {
             rainStreakLength: s.rainStreakLength,
             rainSplashesEnabled: s.rainSplashesEnabled,
             rainColorTint: s.rainColorTint,
+            drizzleMistStrength: s.drizzleMistStrength,
             enableAllMonitors: s.enableAllMonitors,
             fpsLimit: s.fpsLimit,
             pauseAllOnFullscreen: s.pauseAllOnFullscreen,
@@ -293,7 +295,7 @@ class SnowyController {
     }
 
     _onCycleHotkey() {
-        // Cycle: Snow -> Rain -> Off -> Snow
+        // Cycle: Snow -> Rain -> Drizzle -> Off -> Snow
         let nextEnabled = true;
         let nextMode = this._config.weatherMode;
 
@@ -303,6 +305,9 @@ class SnowyController {
         } else if (this._config.weatherMode === 'snow') {
             nextEnabled = true;
             nextMode = 'rain';
+        } else if (this._config.weatherMode === 'rain') {
+            nextEnabled = true;
+            nextMode = 'drizzle';
         } else {
             nextEnabled = false;
         }
@@ -525,8 +530,13 @@ class SnowyController {
 
     _pushStaticUniforms(ov) {
         let cfg = this._config;
-        let isRain = (cfg.weatherMode === 'rain');
-        let activeTint = isRain ? cfg.rainColorTint : cfg.colorTint;
+        let modeNum = 0.0;
+        if (cfg.weatherMode === 'rain') {
+            modeNum = 1.0;
+        } else if (cfg.weatherMode === 'drizzle') {
+            modeNum = 2.0;
+        }
+        let activeTint = (modeNum > 0.5) ? cfg.rainColorTint : cfg.colorTint;
         ov.effect.setStaticUniforms(
             ov.monitor.width,
             ov.monitor.height,
@@ -535,9 +545,10 @@ class SnowyController {
             cfg.opacity,
             cfg.cursorInteraction,
             activeTint,
-            isRain ? 1.0 : 0.0,
+            modeNum,
             cfg.rainStreakLength,
-            cfg.rainSplashesEnabled ? 1.0 : 0.0
+            cfg.rainSplashesEnabled ? 1.0 : 0.0,
+            cfg.drizzleMistStrength
         );
     }
 

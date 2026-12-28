@@ -6,8 +6,9 @@
  * for Snowy Desktop Wallpaper (v0.4.0).
  *
  * Modes (selected instantaneously via u_weather.x with zero pipeline rebuild):
- *  - Mode 0 (Snow): 6-layer crisp classic parallax snowfall + drift-pocket sculpted snowbank
- *  - Mode 1 (Rain): 5-layer crisp angled rain streaks + bouncing panel-top splash ripples
+ *  - Mode 0 (Snow):    6-layer crisp classic parallax snowfall + drift-pocket sculpted snowbank
+ *  - Mode 1 (Rain):    5-layer crisp angled rain streaks + bouncing panel-top splash ripples
+ *  - Mode 2 (Drizzle): 4-layer fine atmospheric drizzle + lazily drifting bottom mist veil
  *
  * Engineering guarantees:
  *  - Shifted 2x2 neighborhood evaluation (zero clipping)
@@ -25,7 +26,7 @@ var SHADER_DECLARATIONS = [
     'uniform vec4  u_params;',    // x=density, y=flakeSize, z=opacity, w=cursorStrength
     'uniform vec2  u_accum;',     // x=accumAmount [0..1], y=groundY [0..1]
     'uniform vec3  u_tint;',      // Active weather RGB tint
-    'uniform vec4  u_weather;',   // x=mode (0=snow, 1=rain), y=rainStreakLen, z=rainSplashes, w=reserved
+    'uniform vec4  u_weather;',   // x=mode (0=snow, 1=rain, 2=drizzle), y=rainStreakLen, z=rainSplashes, w=drizzleMist
     '',
     '// Stable 2D -> 3D hash without trig precision drift (portable across NVIDIA/AMD/Intel)',
     'vec3 snowy_hash32(vec2 p) {',
@@ -464,7 +465,112 @@ var SHADER_DECLARATIONS = [
     '    return vec4(premulRgb, alpha);',
     '}',
     '',
+    '// Smooth periodic 2D value noise for drifting atmospheric mist (wraps cleanly mod 256)',
+    'float snowy_vnoise(vec2 p) {',
+    '    vec2 i = floor(p);',
+    '    vec2 f = fract(p);',
+    '    vec2 u = f * f * (3.0 - 2.0 * f);',
+    '    float a = snowy_hash32(i).x;',
+    '    float b = snowy_hash32(i + vec2(1.0, 0.0)).x;',
+    '    float c = snowy_hash32(i + vec2(0.0, 1.0)).x;',
+    '    float d = snowy_hash32(i + vec2(1.0, 1.0)).x;',
+    '    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);',
+    '}',
+    '',
+    '// Soft atmospheric drizzle & lazily drifting bottom mist veil (mode 2)',
+    'vec4 snowy_render_drizzle(vec2 uv) {',
+    '    float resX = max(u_resolution.x, 1.0);',
+    '    float resY = max(u_resolution.y, 1.0);',
+    '    float aspect = resX / resY;',
+    '    float groundY = u_accum.y;',
+    '',
+    '    if (groundY < 0.999 && uv.y > groundY + 0.002) {',
+    '        return vec4(0.0, 0.0, 0.0, 0.0);',
+    '    }',
+    '',
+    '    float dpiScale = mix(1.0, resY / 1080.0, 0.35);',
+    '    vec2 p = vec2((uv.x - 0.5) * aspect, uv.y) * dpiScale;',
+    '',
+    '    float density = u_params.x;',
+    '    float masterOpacity = clamp(u_params.z, 0.0, 1.0);',
+    '    float streakLen = clamp(u_weather.y * 0.65, 0.28, 1.4);',
+    '    float splashesOn = u_weather.z;',
+    '    float mistStrength = clamp(u_weather.w, 0.0, 1.0);',
+    '',
+    '    // Gentler, calmer slant than heavy rain',
+    '    float slant = clamp(0.06 + u_wind_tilt * 0.16, -0.26, 0.26);',
+    '',
+    '    // 4 delicate high-density parallax drizzle layers (exact 0.25-multiple speeds -> seamless 1024s wrap)',
+    '    float d0 = rain_layer(p, 0.0, 88.0, 16.0, 2.50, 0.056, streakLen, density * 1.15, slant * 0.72, u_time);',
+    '    float d1 = rain_layer(p, 1.0, 72.0, 13.5, 3.50, 0.054, streakLen, density * 1.10, slant * 0.84, u_time);',
+    '    float d2 = rain_layer(p, 2.0, 56.0, 11.0, 4.75, 0.052, streakLen, density * 1.05, slant * 0.96, u_time);',
+    '    float d3 = rain_layer(p, 3.0, 42.0,  8.8, 6.25, 0.050, streakLen, density * 1.00, slant * 1.08, u_time);',
+    '',
+    '    vec3 farCol  = u_tint * vec3(0.82, 0.89, 0.98);',
+    '    vec3 midCol  = u_tint * vec3(0.92, 0.96, 1.00);',
+    '    vec3 nearCol = min(u_tint * vec3(1.02, 1.04, 1.06), vec3(1.0));',
+    '',
+    '    float a0 = d0 * 0.16;',
+    '    float a1 = d1 * 0.24;',
+    '    float a2 = d2 * 0.34;',
+    '    float a3 = d3 * 0.44;',
+    '',
+    '    vec3 col = vec3(0.0);',
+    '    float alpha = 0.0;',
+    '    float w;',
+    '    w = a3 * (1.0 - alpha); col += nearCol * w; alpha += w;',
+    '    w = a2 * (1.0 - alpha); col += midCol  * w; alpha += w;',
+    '    w = a1 * (1.0 - alpha); col += farCol  * w; alpha += w;',
+    '    w = a0 * (1.0 - alpha); col += farCol  * w; alpha += w;',
+    '',
+    '    // Soft clip right at groundY',
+    '    if (groundY < 0.999) {',
+    '        float groundClip = 1.0 - smoothstep(max(groundY - 0.002, 0.0), groundY + 0.001, uv.y);',
+    '        col *= groundClip;',
+    '        alpha *= groundClip;',
+    '    }',
+    '',
+    '    // Whisper-soft tiny surface mist ripples when splashes are enabled',
+    '    if (splashesOn > 0.5) {',
+    '        float sp = rain_splashes(uv, aspect, resY, groundY, density * 0.45, u_time * 0.75);',
+    '        if (sp > 0.001) {',
+    '            float sw = sp * 0.32 * (1.0 - alpha);',
+    '            col += midCol * sw;',
+    '            alpha += sw;',
+    '        }',
+    '    }',
+    '',
+    '    // Lazily drifting procedural ground mist / fog wisps along the bottom edge',
+    '    if (mistStrength > 0.005) {',
+    '        float distFromGround = groundY - uv.y;',
+    '        if (distFromGround >= 0.0 && distFromGround < 0.24) {',
+    '            // Smooth exponential upward falloff + ultra-soft bottom feather (zero hard line)',
+    '            float heightFalloff = exp(-distFromGround * 14.5) * smoothstep(0.0, 0.004, distFromGround);',
+    '            // Two drifting noise octaves moving at exact 0.25-multiple speeds for seamless 1024s wrap',
+    '            vec2 m1Coord = vec2(uv.x * aspect * 2.4 - u_wind_offset * 0.50, distFromGround * 8.5 + 1.7);',
+    '            vec2 m2Coord = vec2(uv.x * aspect * 4.8 - u_wind_offset * 0.75 + 13.3, distFromGround * 15.0 + 5.1);',
+    '            float n1 = snowy_vnoise(m1Coord);',
+    '            float n2 = snowy_vnoise(m2Coord);',
+    '            float wisps = clamp(0.32 + 0.52 * n1 + 0.28 * n2, 0.0, 1.0);',
+    '',
+    '            float mistAlpha = clamp(heightFalloff * wisps * mistStrength * 0.36, 0.0, 0.42);',
+    '            vec3 mistCol = mix(u_tint * vec3(0.76, 0.84, 0.94), u_tint * vec3(0.90, 0.95, 1.00), n1);',
+    '',
+    '            float mw = mistAlpha * (1.0 - alpha);',
+    '            col += mistCol * mw;',
+    '            alpha += mw;',
+    '        }',
+    '    }',
+    '',
+    '    alpha = clamp(alpha * masterOpacity, 0.0, 1.0);',
+    '    vec3 premulRgb = clamp(col * masterOpacity, vec3(0.0), vec3(alpha));',
+    '    return vec4(premulRgb, alpha);',
+    '}',
+    '',
     'vec4 snowy_render(vec2 uv) {',
+    '    if (u_weather.x > 1.5) {',
+    '        return snowy_render_drizzle(uv);',
+    '    }',
     '    if (u_weather.x > 0.5) {',
     '        return snowy_render_rain(uv);',
     '    }',
@@ -597,7 +703,8 @@ function createSnowEffect() {
                     tint,
                     modeNum,
                     rainStreakLen,
-                    rainSplashes
+                    rainSplashes,
+                    drizzleMist
                 ) {
                     this._staticResW = width;
                     this._staticResH = height;
@@ -611,7 +718,7 @@ function createSnowEffect() {
                     this._staticWeather[0] = modeNum;
                     this._staticWeather[1] = rainStreakLen;
                     this._staticWeather[2] = rainSplashes;
-                    this._staticWeather[3] = 0.0;
+                    this._staticWeather[3] = drizzleMist;
                     this._staticDirty = true;
                 }
 

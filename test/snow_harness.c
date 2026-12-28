@@ -261,7 +261,7 @@ static int run_resolution_bench(
     } else {
         glUniform3f(loc_tint, 0.98f, 0.99f, 1.00f);
     }
-    glUniform4f(loc_weather, modeNum, 1.0f, 1.0f, 0.0f);
+    glUniform4f(loc_weather, modeNum, 1.0f, 1.0f, 0.75f);
 
     /* Warmup frames */
     for (int i = 0; i < 15; i++) {
@@ -294,8 +294,9 @@ static int run_resolution_bench(
     double ms_per_frame = (elapsed * 1000.0) / (double)frames;
     double max_fps = (double)frames / elapsed;
 
+    const char *mode_label = (modeNum > 1.5f) ? "DRIZZLE" : ((modeNum > 0.5f) ? "RAIN" : "SNOW");
     printf("[BENCH] %s %dx%d (%d frames): %.3f ms/frame  (~%.1f FPS GPU throughput)\n",
-           (modeNum > 0.5f) ? "RAIN" : "SNOW", w, h, frames, ms_per_frame, max_fps);
+           mode_label, w, h, frames, ms_per_frame, max_fps);
 
     /* Verify non-empty alpha coverage and valid premultiplied invariant */
     size_t total_px = (size_t)w * (size_t)h;
@@ -357,6 +358,8 @@ int main(int argc, char **argv) {
     const char *png_early = (argc > 4) ? argv[4] : "test/out/preview_1440p_early.png";
     const char *png_rain_1440 = (argc > 5) ? argv[5] : "test/out/preview_1440p_rain.png";
     const char *png_rain_1080 = (argc > 6) ? argv[6] : "test/out/preview_1080p_rain.png";
+    const char *png_drizzle_1440 = (argc > 7) ? argv[7] : "test/out/preview_1440p_drizzle.png";
+    const char *png_drizzle_1080 = (argc > 8) ? argv[8] : "test/out/preview_1080p_drizzle.png";
 
     int rc = 1;
     Display *dpy = NULL;
@@ -473,7 +476,13 @@ int main(int argc, char **argv) {
     int rcRain1440 = run_resolution_bench(prog, vao, 2560, 1440, 1.0f, 0.0f, 1400.0f / 1440.0f, 300, png_rain_1440);
     int rcRain1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 0.0f, 1.0f, 300, png_rain_1080);
 
-    rc = (rc1440 == 0 && rcEarly == 0 && rc1080 == 0 && rcRain1440 == 0 && rcRain1080 == 0) ? 0 : 1;
+    /* Atmospheric Drizzle & Mist benchmarks */
+    int rcDrizzle1440 = run_resolution_bench(prog, vao, 2560, 1440, 2.0f, 0.0f, 1400.0f / 1440.0f, 300, png_drizzle_1440);
+    int rcDrizzle1080 = run_resolution_bench(prog, vao, 1920, 1080, 2.0f, 0.0f, 1.0f, 300, png_drizzle_1080);
+
+    rc = (rc1440 == 0 && rcEarly == 0 && rc1080 == 0 &&
+          rcRain1440 == 0 && rcRain1080 == 0 &&
+          rcDrizzle1440 == 0 && rcDrizzle1080 == 0) ? 0 : 1;
 
 cleanup:
     free(frag_src);

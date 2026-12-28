@@ -19,16 +19,18 @@ for arg in "$@"; do
         --toggle)    ACTION="toggle" ;;
         --snow)      ACTION="snow" ;;
         --rain)      ACTION="rain" ;;
+        --drizzle)   ACTION="drizzle" ;;
         --off)       ACTION="off" ;;
         --cycle)     ACTION="cycle" ;;
         --extension) ACTION="extension" ;;
         -h|--help)
-            echo "Usage: $0 [--toggle|--snow|--rain|--off|--cycle|--extension]"
+            echo "Usage: $0 [--toggle|--snow|--rain|--drizzle|--off|--cycle|--extension]"
             echo "  --toggle     Toggle weather on/off live (default)"
             echo "  --snow       Switch live to Snow mode"
             echo "  --rain       Switch live to Rain mode"
+            echo "  --drizzle    Switch live to Drizzle & Mist mode"
             echo "  --off        Pause weather live"
-            echo "  --cycle      Cycle Snow -> Rain -> Off live"
+            echo "  --cycle      Cycle Snow -> Rain -> Drizzle -> Off live"
             echo "  --extension  Enable or disable the Cinnamon extension itself"
             exit 0
             ;;
@@ -86,7 +88,7 @@ if action == "extension":
 spice_cfg = os.path.join(home, ".config", "cinnamon", "spices", uuid, f"{uuid}.json")
 if not os.path.isfile(spice_cfg):
     # Extension hasn't created its config yet; fall back to toggling the extension itself
-    now_on = toggle_extension_enabled(force_enable=(action in ("snow", "rain")))
+    now_on = toggle_extension_enabled(force_enable=(action in ("snow", "rain", "drizzle")))
     print(f"{uuid}: config not yet initialized; extension {'ENABLED' if now_on else 'DISABLED'}")
     sys.exit(0)
 
@@ -120,6 +122,9 @@ elif action == "snow":
 elif action == "rain":
     next_enabled = True
     next_mode = "rain"
+elif action == "drizzle":
+    next_enabled = True
+    next_mode = "drizzle"
 elif action == "off":
     next_enabled = False
     next_mode = cur_mode
@@ -128,6 +133,8 @@ elif action == "cycle":
         next_enabled, next_mode = True, "snow"
     elif cur_mode == "snow":
         next_enabled, next_mode = True, "rain"
+    elif cur_mode == "rain":
+        next_enabled, next_mode = True, "drizzle"
     else:
         next_enabled, next_mode = False, cur_mode
 else:

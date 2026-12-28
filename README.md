@@ -2,15 +2,16 @@
 
 A GPU-accelerated native **Linux Mint Cinnamon** extension that renders silky-smooth **60–180+ FPS** parallax snowfall directly above your desktop wallpaper (and cleanly behind desktop icons & windows).
 
-## Features (v0.4.0)
+## Features (v0.5.0)
 
-- **Snow & Rain Modes (Instant Zero-Flicker Switching)**:
+- **Three Weather Modes (Instant Zero-Flicker Switching)**:
   - **Crisp Classic Snowfall**: 6 parallax layers of sharp bright snow-white flakes + a growing sculpted dual-layer snowbank along the bottom work-area edge.
   - **Crisp Angled Rain**: 5 parallax layers of wind-slanted rain streaks + tiny asymmetric bouncing splash ripples along the top edge of your bottom panel.
-- **Native Cinnamon Extension Settings GUI**: Configure everything live from **System Settings → Extensions → Snowy Desktop Wallpaper → Configure** across 4 tabs (Weather, Snow, Rain, Performance) — density, speed, wind, opacity, color tints, snowbank growth, rain streaks/splashes, FPS cap, and auto-pause thresholds.
+  - **Atmospheric Drizzle & Mist**: 4 fine, calm parallax drizzle layers + lazily drifting procedural ground mist along the bottom edge.
+- **Native Cinnamon Extension Settings GUI**: Configure everything live from **System Settings → Extensions → Snowy Desktop Wallpaper → Configure** across 4 tabs (Weather, Snow, Rain & Drizzle, Performance) — density, speed, wind, opacity, color tints, snowbank growth, rain streaks/splashes, mist intensity, FPS cap, and auto-pause thresholds.
 - **Built-In Live Hotkeys & CLI Toggle**:
-  - `Super+Alt+E` toggles weather on/off; `Super+Alt+W` cycles `Snow → Rain → Off` (both customizable in Settings).
-  - `./scripts/toggle.sh [--toggle|--snow|--rain|--off|--cycle|--extension]` for terminal or custom-shortcut control.
+  - `Super+Alt+E` toggles weather on/off; `Super+Alt+W` cycles `Snow → Rain → Drizzle → Off` (both customizable in Settings).
+  - `./scripts/toggle.sh [--toggle|--snow|--rain|--drizzle|--off|--cycle|--extension]` for terminal or custom-shortcut control.
 - **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader inside Muffin's OpenGL/Cogl compositor — strictly GLSL 1.20 / GLSL ES 1.00 compliant across NVIDIA, AMD, and Intel GPUs on any architecture (~2,400 FPS Snow / ~11,100 FPS Rain at 1440p on RTX 4070 Ti SUPER).
 - **Per-Monitor Native Refresh Rate**: Dedicated overlay & independent `Clutter.Timeline` per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), with zero-churn uniform buffers, optional FPS cap, and DPI-normalized sizing.
 - **Strict Behind-Windows Layering & Smart Auto-Pause**: Re-pins strictly above `global.background_actor` on every window restack/focus change so weather always falls around open windows (never on top), pauses per monitor when maximized or covered by side-by-side tiled windows (exact multi-window union coverage), pauses all monitors during fullscreen apps/games, and pauses while locked via `org.cinnamon.ScreenSaver`.
@@ -42,13 +43,14 @@ grep -i 'snowy@shor' ~/.xsession-errors | tail -n 30
 ## Configuration & Quick Toggling
 
 - **GUI:** Open **System Settings → Extensions**, select **Snowy Desktop Wallpaper**, and click the **Configure (gear)** button.
-- **Hotkeys:** `Super+Alt+E` (Toggle On/Off) and `Super+Alt+W` (Cycle `Snow → Rain → Off`), customizable in the extension's Settings window.
+- **Hotkeys:** `Super+Alt+E` (Toggle On/Off) and `Super+Alt+W` (Cycle `Snow → Rain → Drizzle → Off`), customizable in the extension's Settings window.
 - **CLI:**
   ```bash
-  ./scripts/toggle.sh           # toggle on/off live
-  ./scripts/toggle.sh --rain    # switch live to Rain
-  ./scripts/toggle.sh --snow    # switch live to Snow
-  ./scripts/toggle.sh --cycle   # cycle Snow -> Rain -> Off
+  ./scripts/toggle.sh             # toggle on/off live
+  ./scripts/toggle.sh --snow      # switch live to Snow
+  ./scripts/toggle.sh --rain      # switch live to Rain
+  ./scripts/toggle.sh --drizzle   # switch live to Drizzle & Mist
+  ./scripts/toggle.sh --cycle     # cycle Snow -> Rain -> Drizzle -> Off
   ```
 
 ## Testing & GPU Benchmarks
