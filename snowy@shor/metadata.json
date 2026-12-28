@@ -1,0 +1,13 @@
+{
+  "uuid": "snowy@shor",
+  "name": "Snowy Desktop Wallpaper",
+  "description": "GPU-accelerated 60-180fps parallax snow shader over your desktop wallpaper with gentle wind, cursor wake, soft bottom accumulation, and automatic gaming/fullscreen pause.",
+  "version": "0.1.0",
+  "cinnamon-version": [
+    "6.0",
+    "6.2",
+    "6.4",
+    "6.6"
+  ],
+  "max-instances": 1
+}

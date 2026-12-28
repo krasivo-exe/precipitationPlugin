@@ -1,0 +1,9 @@
+# Generated test outputs and compiled benchmark binaries
+test/out/
+
+# Editor / OS artifacts
+*.swp
+*~
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,53 @@
+# Snowy Desktop Wallpaper (`snowy@shor`)
+
+A GPU-accelerated native **Linux Mint Cinnamon** extension that renders silky-smooth **60–180+ FPS** parallax snowfall directly above your desktop wallpaper (and cleanly behind desktop icons & windows).
+
+## Features (Phase 1)
+
+- **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader (with `Clutter.ShaderEffect` fallback) inside Muffin's OpenGL/Cogl compositor — works across NVIDIA, AMD, and Intel GPUs on any architecture.
+- **6-Layer Parallax Snowfall**: Distant cool-tinted atmospheric flakes, crisp mid-field snow with individual horizontal flutter, and soft out-of-focus foreground bokeh flakes.
+- **Multi-Monitor & Native Refresh Rate**: One dedicated overlay per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), synced directly to Muffin's compositor frame clock via `Clutter.Timeline` with optional `fpsLimit` capping and DPI-normalized flake sizing.
+- **Continuous Organic Wind & Gusts**: Multi-octave wind velocity integrated smoothly into horizontal drift so gusts never jump or stutter, wrapped cleanly at 1024s with zero float32 precision loss even at 180Hz over weeks of uptime.
+- **Subtle Interactivity**:
+  - Gentle cursor wake/breeze that softly parts and swirls nearby flakes.
+  - Delicate organic snowbank accumulation resting right along each monitor's bottom work-area edge (automatically sitting above Cinnamon's bottom panel).
+- **Smart Gaming & Power Auto-Pause**: Automatically pauses per monitor when covered by a maximized/near-fullscreen window, and pauses all monitors (0% CPU, 0% GPU, 0 compositor redraws) whenever a fullscreen app or game is active.
+
+## Installation (Host Terminal)
+
+Run from a normal Linux Mint terminal:
+
+```bash
+cd /mnt/LINUX_DISK/Programming/snowy
+chmod +x scripts/install.sh scripts/uninstall.sh
+./scripts/install.sh --enable
+```
+
+Then either toggle **Snowy Desktop Wallpaper** in **System Settings → Extensions**, or reload Cinnamon with `Alt+F2` → `r` → `Enter`.
+
+### Viewing Logs / Diagnostics
+
+```bash
+grep -i 'snowy@shor' ~/.xsession-errors | tail -n 30
+```
+
+### Uninstall
+
+```bash
+./scripts/uninstall.sh
+```
+
+## Configuration (Phase 1) & Phase 2 Roadmap
+
+All visual and performance parameters live in `snowy@shor/config.js` (`density`, `speed`, `flakeSize`, `opacity`, `colorTint`, `windBase`, `windGustStrength`, `cursorInteraction`, `accumulationEnabled`, `fpsLimit`, `pauseAllOnFullscreen`, `pauseMonitorOnMaximized`).
+
+**Phase 2** will wire these keys directly into Cinnamon's native Extension Settings GUI (`settings-schema.json` + `Settings.ExtensionSettings`) for live slider/color customization.
+
+## Testing & GPU Benchmarks
+
+Run the full validation suite (GLSL validation, physics/occlusion unit tests, real GPU benchmark at 1440p & 1080p, and rendered PNG inspection):
+
+```bash
+python3 test/validate_shader.py
+python3 test/test_physics.py
+```
