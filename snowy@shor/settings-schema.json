@@ -184,7 +184,7 @@
   },
   "toggle-hotkey": {
     "type": "keybinding",
-    "default": "<Super><Alt>s",
+    "default": "<Super><Alt>e",
     "description": "Toggle weather on / off",
     "tooltip": "Keyboard shortcut to pause or resume the wallpaper weather effect."
   },
