@@ -203,6 +203,7 @@ static int run_resolution_bench(
     GLuint vao,
     int w,
     int h,
+    float modeNum,
     float accumAmt,
     float groundY,
     int frames,
@@ -250,11 +251,17 @@ static int run_resolution_bench(
     GLint loc_params = glGetUniformLocation(prog, "u_params");
     GLint loc_accum = glGetUniformLocation(prog, "u_accum");
     GLint loc_tint = glGetUniformLocation(prog, "u_tint");
+    GLint loc_weather = glGetUniformLocation(prog, "u_weather");
 
     glUniform2f(loc_res, (float)w, (float)h);
     glUniform4f(loc_params, 1.0f, 1.0f, 0.95f, 0.0f);
     glUniform2f(loc_accum, accumAmt, groundY);
-    glUniform3f(loc_tint, 0.98f, 0.99f, 1.00f);
+    if (modeNum > 0.5f) {
+        glUniform3f(loc_tint, 0.81f, 0.89f, 0.97f);
+    } else {
+        glUniform3f(loc_tint, 0.98f, 0.99f, 1.00f);
+    }
+    glUniform4f(loc_weather, modeNum, 1.0f, 1.0f, 0.0f);
 
     /* Warmup frames */
     for (int i = 0; i < 15; i++) {
@@ -287,8 +294,8 @@ static int run_resolution_bench(
     double ms_per_frame = (elapsed * 1000.0) / (double)frames;
     double max_fps = (double)frames / elapsed;
 
-    printf("[BENCH] %dx%d (%d frames): %.3f ms/frame  (~%.1f FPS GPU throughput)\n",
-           w, h, frames, ms_per_frame, max_fps);
+    printf("[BENCH] %s %dx%d (%d frames): %.3f ms/frame  (~%.1f FPS GPU throughput)\n",
+           (modeNum > 0.5f) ? "RAIN" : "SNOW", w, h, frames, ms_per_frame, max_fps);
 
     /* Verify non-empty alpha coverage and valid premultiplied invariant */
     size_t total_px = (size_t)w * (size_t)h;
@@ -348,6 +355,8 @@ int main(int argc, char **argv) {
     const char *png_1440 = (argc > 2) ? argv[2] : "test/out/preview_1440p.png";
     const char *png_1080 = (argc > 3) ? argv[3] : "test/out/preview_1080p.png";
     const char *png_early = (argc > 4) ? argv[4] : "test/out/preview_1440p_early.png";
+    const char *png_rain_1440 = (argc > 5) ? argv[5] : "test/out/preview_1440p_rain.png";
+    const char *png_rain_1080 = (argc > 6) ? argv[6] : "test/out/preview_1080p_rain.png";
 
     int rc = 1;
     Display *dpy = NULL;
@@ -455,14 +464,16 @@ int main(int argc, char **argv) {
 
     glGenVertexArrays(1, &vao);
 
-    /* Primary monitor: 2560x1440 with 40px Cinnamon bottom panel (groundY = 1400/1440 = 0.9722) */
-    int rc1440 = run_resolution_bench(prog, vao, 2560, 1440, 1.0f, 1400.0f / 1440.0f, 300, png_1440);
-    /* Early/minimal snowbank check (accum = 0.08): verify zero jarring white horizontal line */
-    int rcEarly = run_resolution_bench(prog, vao, 2560, 1440, 0.08f, 1400.0f / 1440.0f, 10, png_early);
-    /* Secondary monitor: 1920x1080 with no bottom panel (groundY = 1.0) */
-    int rc1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 1.0f, 300, png_1080);
+    /* Snow mode benchmarks & visual checks */
+    int rc1440 = run_resolution_bench(prog, vao, 2560, 1440, 0.0f, 1.0f, 1400.0f / 1440.0f, 300, png_1440);
+    int rcEarly = run_resolution_bench(prog, vao, 2560, 1440, 0.0f, 0.08f, 1400.0f / 1440.0f, 10, png_early);
+    int rc1080 = run_resolution_bench(prog, vao, 1920, 1080, 0.0f, 1.0f, 1.0f, 300, png_1080);
 
-    rc = (rc1440 == 0 && rcEarly == 0 && rc1080 == 0) ? 0 : 1;
+    /* Rain mode benchmarks & panel-top splash checks */
+    int rcRain1440 = run_resolution_bench(prog, vao, 2560, 1440, 1.0f, 0.0f, 1400.0f / 1440.0f, 300, png_rain_1440);
+    int rcRain1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 0.0f, 1.0f, 300, png_rain_1080);
+
+    rc = (rc1440 == 0 && rcEarly == 0 && rc1080 == 0 && rcRain1440 == 0 && rcRain1080 == 0) ? 0 : 1;
 
 cleanup:
     free(frag_src);

@@ -51,6 +51,19 @@ assert(cfg.opacity === 1.0, 'opacity > 1 should clamp to 1.0');
 assert(Math.abs(cfg.colorTint[0] - 242 / 255) < 1e-4, 'CSS rgb() tint should parse');
 assert(cfg.enableAllMonitors === true, 'non-boolean override should fall back to default');
 assert(Config.DEFAULT_CONFIG.cursorInteraction === 0.0, 'cursorInteraction should default to 0.0 (disabled)');
+assert(Config.DEFAULT_CONFIG.weatherMode === 'snow', 'weatherMode should default to snow');
+
+var rainCfg = Config.getConfig({
+    weatherMode: 'rain',
+    rainStreakLength: 1.4,
+    rainSplashesEnabled: true,
+    rainColorTint: 'rgb(206, 226, 248)'
+});
+assert(rainCfg.weatherMode === 'rain', 'weatherMode rain should validate');
+assert(Math.abs(rainCfg.rainStreakLength - 1.4) < 1e-6, 'rainStreakLength should validate');
+assert(Math.abs(rainCfg.rainColorTint[2] - 248 / 255) < 1e-4, 'rainColorTint CSS should parse');
+var badMode = Config.getConfig({ weatherMode: 'tornado' });
+assert(badMode.weatherMode === 'snow', 'invalid weatherMode should fall back to snow');
 
 var hexTint = Config.parseColorTint('#88c0d0');
 assert(Math.abs(hexTint[0] - 0x88 / 255) < 1e-4, 'Hex color tint should parse');

@@ -2,14 +2,18 @@
 
 A GPU-accelerated native **Linux Mint Cinnamon** extension that renders silky-smooth **60–180+ FPS** parallax snowfall directly above your desktop wallpaper (and cleanly behind desktop icons & windows).
 
-## Features (v0.3.1)
+## Features (v0.4.0)
 
-- **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader inside Muffin's OpenGL/Cogl compositor — strictly GLSL 1.20 / GLSL ES 1.00 compliant across NVIDIA, AMD, and Intel GPUs on any architecture.
-- **6-Layer Crisp Classic Parallax Snowfall**: Sharper, smaller, bright snow-white flakes across 6 parallax depth layers (no blurry camera-bokeh blobs) with gentle individual flutter and winter sparkle.
-- **Per-Monitor Native Refresh Rate**: Dedicated overlay & independent `Clutter.Timeline` per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), with zero-churn uniform buffers, optional `fpsLimit` capping, and DPI-normalized flake sizing.
-- **Continuous Organic Wind & Gusts**: Multi-octave wind velocity integrated smoothly into horizontal drift, mathematically wrapped at 1024s across vertical fall, horizontal wind, and sway oscillators with zero seam or float32 drift even over weeks of uptime.
-- **Growing Sculpted Dual-Layer Snowbank**: An organic two-layer rolling snowdrift rests right on top of each monitor's bottom work-area edge (automatically sitting above Cinnamon's bottom panel), emerging softly in drift pockets without a jarring thin white line and gradually growing over ~10 minutes of active snowfall. *(Cursor wake is off by default and kept ready for Phase 2 GUI settings.)*
-- **Strict Behind-Windows Layering & Smart Auto-Pause**: Re-pins strictly above `global.background_actor` on every window restack/focus change so snow always falls around open windows (never on top), pauses per monitor when maximized or covered by side-by-side tiled windows (exact multi-window union coverage), pauses all monitors during fullscreen apps/games, and pauses while locked via `org.cinnamon.ScreenSaver`.
+- **Snow & Rain Modes (Instant Zero-Flicker Switching)**:
+  - **Crisp Classic Snowfall**: 6 parallax layers of sharp bright snow-white flakes + a growing sculpted dual-layer snowbank along the bottom work-area edge.
+  - **Crisp Angled Rain**: 5 parallax layers of wind-slanted rain streaks + tiny asymmetric bouncing splash ripples along the top edge of your bottom panel.
+- **Native Cinnamon Extension Settings GUI**: Configure everything live from **System Settings → Extensions → Snowy Desktop Wallpaper → Configure** across 4 tabs (Weather, Snow, Rain, Performance) — density, speed, wind, opacity, color tints, snowbank growth, rain streaks/splashes, FPS cap, and auto-pause thresholds.
+- **Built-In Live Hotkeys & CLI Toggle**:
+  - `Super+Alt+S` toggles weather on/off; `Super+Alt+W` cycles `Snow → Rain → Off` (both customizable in Settings).
+  - `./scripts/toggle.sh [--toggle|--snow|--rain|--off|--cycle|--extension]` for terminal or custom-shortcut control.
+- **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader inside Muffin's OpenGL/Cogl compositor — strictly GLSL 1.20 / GLSL ES 1.00 compliant across NVIDIA, AMD, and Intel GPUs on any architecture (~2,400 FPS Snow / ~11,100 FPS Rain at 1440p on RTX 4070 Ti SUPER).
+- **Per-Monitor Native Refresh Rate**: Dedicated overlay & independent `Clutter.Timeline` per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), with zero-churn uniform buffers, optional FPS cap, and DPI-normalized sizing.
+- **Strict Behind-Windows Layering & Smart Auto-Pause**: Re-pins strictly above `global.background_actor` on every window restack/focus change so weather always falls around open windows (never on top), pauses per monitor when maximized or covered by side-by-side tiled windows (exact multi-window union coverage), pauses all monitors during fullscreen apps/games, and pauses while locked via `org.cinnamon.ScreenSaver`.
 
 ## Installation (Host Terminal)
 
@@ -35,11 +39,17 @@ grep -i 'snowy@shor' ~/.xsession-errors | tail -n 30
 ./scripts/uninstall.sh
 ```
 
-## Configuration (Phase 1) & Phase 2 Roadmap
+## Configuration & Quick Toggling
 
-All visual and performance parameters live in `snowy@shor/config.js` (`density`, `speed`, `flakeSize`, `opacity`, `colorTint`, `windBase`, `windGustStrength`, `cursorInteraction`, `accumulationEnabled`, `fpsLimit`, `pauseAllOnFullscreen`, `pauseMonitorOnMaximized`).
-
-**Phase 2** will wire these keys directly into Cinnamon's native Extension Settings GUI (`settings-schema.json` + `Settings.ExtensionSettings`) for live slider/color customization.
+- **GUI:** Open **System Settings → Extensions**, select **Snowy Desktop Wallpaper**, and click the **Configure (gear)** button.
+- **Hotkeys:** `Super+Alt+S` (Toggle On/Off) and `Super+Alt+W` (Cycle `Snow → Rain → Off`), customizable in the extension's Settings window.
+- **CLI:**
+  ```bash
+  ./scripts/toggle.sh           # toggle on/off live
+  ./scripts/toggle.sh --rain    # switch live to Rain
+  ./scripts/toggle.sh --snow    # switch live to Snow
+  ./scripts/toggle.sh --cycle   # cycle Snow -> Rain -> Off
+  ```
 
 ## Testing & GPU Benchmarks
 

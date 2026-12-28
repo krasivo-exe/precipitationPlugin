@@ -1,0 +1,326 @@
+{
+  "layout": {
+    "type": "layout",
+    "pages": [
+      "page_weather",
+      "page_snow",
+      "page_rain",
+      "page_performance"
+    ],
+    "page_weather": {
+      "type": "page",
+      "title": "Weather",
+      "sections": [
+        "section_mode",
+        "section_atmosphere",
+        "section_hotkeys"
+      ]
+    },
+    "page_snow": {
+      "type": "page",
+      "title": "Snow",
+      "sections": [
+        "section_snow_flakes",
+        "section_snowbank"
+      ]
+    },
+    "page_rain": {
+      "type": "page",
+      "title": "Rain",
+      "sections": [
+        "section_rain_style"
+      ]
+    },
+    "page_performance": {
+      "type": "page",
+      "title": "Performance",
+      "sections": [
+        "section_monitors_fps",
+        "section_autopause",
+        "section_advanced"
+      ]
+    },
+    "section_mode": {
+      "type": "section",
+      "title": "Active Weather",
+      "keys": [
+        "weather-enabled",
+        "weather-mode"
+      ]
+    },
+    "section_atmosphere": {
+      "type": "section",
+      "title": "Shared Atmosphere",
+      "keys": [
+        "density",
+        "speed",
+        "opacity",
+        "wind-base",
+        "wind-gust-strength"
+      ]
+    },
+    "section_hotkeys": {
+      "type": "section",
+      "title": "Keyboard Shortcuts",
+      "keys": [
+        "toggle-hotkey",
+        "cycle-hotkey"
+      ]
+    },
+    "section_snow_flakes": {
+      "type": "section",
+      "title": "Snowflake Appearance",
+      "keys": [
+        "flake-size",
+        "snow-color-tint",
+        "cursor-interaction"
+      ]
+    },
+    "section_snowbank": {
+      "type": "section",
+      "title": "Bottom Snowbank",
+      "keys": [
+        "accumulation-enabled",
+        "accumulation-max",
+        "accumulation-build-minutes"
+      ]
+    },
+    "section_rain_style": {
+      "type": "section",
+      "title": "Rain Appearance",
+      "keys": [
+        "rain-streak-length",
+        "rain-splashes-enabled",
+        "rain-color-tint"
+      ]
+    },
+    "section_monitors_fps": {
+      "type": "section",
+      "title": "Displays & Frame Rate",
+      "keys": [
+        "enable-all-monitors",
+        "fps-limit"
+      ]
+    },
+    "section_autopause": {
+      "type": "section",
+      "title": "Smart Gaming & Window Auto-Pause",
+      "keys": [
+        "pause-all-on-fullscreen",
+        "pause-monitor-on-maximized",
+        "occlusion-coverage-threshold",
+        "resume-delay-ms"
+      ]
+    },
+    "section_advanced": {
+      "type": "section",
+      "title": "Diagnostics",
+      "keys": [
+        "debug-logging"
+      ]
+    }
+  },
+
+  "weather-enabled": {
+    "type": "switch",
+    "default": true,
+    "description": "Enable wallpaper weather effect",
+    "tooltip": "Quickly turn snow or rain on and off without disabling the extension."
+  },
+  "weather-mode": {
+    "type": "combobox",
+    "default": "snow",
+    "description": "Weather mode",
+    "tooltip": "Choose between crisp classic snowfall and angled rain with panel splashes.",
+    "options": {
+      "Snow": "snow",
+      "Rain": "rain"
+    }
+  },
+  "density": {
+    "type": "scale",
+    "default": 1.0,
+    "min": 0.2,
+    "max": 2.2,
+    "step": 0.05,
+    "description": "Density",
+    "tooltip": "Controls how many snowflakes or raindrops appear on screen."
+  },
+  "speed": {
+    "type": "scale",
+    "default": 1.0,
+    "min": 0.25,
+    "max": 2.5,
+    "step": 0.05,
+    "description": "Fall speed",
+    "tooltip": "Overall vertical fall speed multiplier."
+  },
+  "opacity": {
+    "type": "scale",
+    "default": 0.95,
+    "min": 0.1,
+    "max": 1.0,
+    "step": 0.05,
+    "description": "Overall opacity",
+    "tooltip": "Master opacity of the weather overlay."
+  },
+  "wind-base": {
+    "type": "scale",
+    "default": 0.14,
+    "min": -1.2,
+    "max": 1.2,
+    "step": 0.02,
+    "description": "Base wind drift",
+    "tooltip": "Steady horizontal wind direction and speed (negative blows left, positive blows right)."
+  },
+  "wind-gust-strength": {
+    "type": "scale",
+    "default": 0.24,
+    "min": 0.0,
+    "max": 1.2,
+    "step": 0.02,
+    "description": "Wind gust strength",
+    "tooltip": "Amount of organic breeze variation over time."
+  },
+  "toggle-hotkey": {
+    "type": "keybinding",
+    "default": "<Super><Alt>s",
+    "description": "Toggle weather on / off",
+    "tooltip": "Keyboard shortcut to pause or resume the wallpaper weather effect."
+  },
+  "cycle-hotkey": {
+    "type": "keybinding",
+    "default": "<Super><Alt>w",
+    "description": "Cycle weather mode (Snow -> Rain -> Off)",
+    "tooltip": "Keyboard shortcut to cycle between Snow, Rain, and Off."
+  },
+
+  "flake-size": {
+    "type": "scale",
+    "default": 1.0,
+    "min": 0.5,
+    "max": 1.8,
+    "step": 0.05,
+    "description": "Snowflake size",
+    "tooltip": "Scales snowflake radius across all 6 parallax layers."
+  },
+  "snow-color-tint": {
+    "type": "colorchooser",
+    "default": "rgb(250,252,255)",
+    "description": "Snow tint",
+    "tooltip": "Tint color for snowflakes and the bottom snowbank."
+  },
+  "cursor-interaction": {
+    "type": "scale",
+    "default": 0.0,
+    "min": 0.0,
+    "max": 1.5,
+    "step": 0.05,
+    "description": "Cursor wake strength (experimental)",
+    "tooltip": "0 disables cursor interaction (recommended for zero pointer overhead)."
+  },
+  "accumulation-enabled": {
+    "type": "switch",
+    "default": true,
+    "description": "Grow snowbank along bottom edge",
+    "tooltip": "Slowly builds sculpted rolling snowdrifts along the top edge of your bottom panel."
+  },
+  "accumulation-max": {
+    "type": "scale",
+    "default": 1.0,
+    "min": 0.1,
+    "max": 1.0,
+    "step": 0.05,
+    "description": "Maximum snowbank height",
+    "tooltip": "Maximum height of the bottom snowdrifts once fully grown.",
+    "dependency": "accumulation-enabled"
+  },
+  "accumulation-build-minutes": {
+    "type": "scale",
+    "default": 10.0,
+    "min": 0.5,
+    "max": 60.0,
+    "step": 0.5,
+    "description": "Snowbank growth time (minutes)",
+    "tooltip": "How long active snowfall takes to grow the snowbank to full height.",
+    "dependency": "accumulation-enabled"
+  },
+
+  "rain-streak-length": {
+    "type": "scale",
+    "default": 1.0,
+    "min": 0.5,
+    "max": 2.0,
+    "step": 0.05,
+    "description": "Rain streak length",
+    "tooltip": "Controls the length of falling raindrop motion streaks."
+  },
+  "rain-splashes-enabled": {
+    "type": "switch",
+    "default": true,
+    "description": "Panel-top splash ripples",
+    "tooltip": "Renders tiny raindrop splashes and ripples where rain hits the top of your bottom panel."
+  },
+  "rain-color-tint": {
+    "type": "colorchooser",
+    "default": "rgb(206,226,248)",
+    "description": "Rain tint",
+    "tooltip": "Tint color for rain streaks and splash highlights."
+  },
+
+  "enable-all-monitors": {
+    "type": "switch",
+    "default": true,
+    "description": "Render on all monitors",
+    "tooltip": "When disabled, only renders on the primary monitor."
+  },
+  "fps-limit": {
+    "type": "combobox",
+    "default": 0,
+    "description": "Frame rate limit",
+    "tooltip": "Native VSync matches each monitor's refresh rate automatically (e.g. 180Hz and 60Hz).",
+    "options": {
+      "Native VSync (match each display)": 0,
+      "120 FPS": 120,
+      "60 FPS": 60,
+      "30 FPS (power saver)": 30
+    }
+  },
+  "pause-all-on-fullscreen": {
+    "type": "switch",
+    "default": true,
+    "description": "Pause all monitors during fullscreen apps / games",
+    "tooltip": "Guarantees 0% GPU/CPU overhead whenever a fullscreen game or video is running."
+  },
+  "pause-monitor-on-maximized": {
+    "type": "switch",
+    "default": true,
+    "description": "Pause monitor when covered by maximized or tiled windows",
+    "tooltip": "Automatically pauses a monitor when a maximized window or side-by-side tiled windows cover it."
+  },
+  "occlusion-coverage-threshold": {
+    "type": "scale",
+    "default": 0.95,
+    "min": 0.6,
+    "max": 1.0,
+    "step": 0.01,
+    "description": "Window coverage pause threshold",
+    "tooltip": "Fraction of a monitor's work area that open windows must cover to pause that monitor.",
+    "dependency": "pause-monitor-on-maximized"
+  },
+  "resume-delay-ms": {
+    "type": "scale",
+    "default": 250,
+    "min": 0,
+    "max": 1500,
+    "step": 50,
+    "description": "Resume delay (ms)",
+    "tooltip": "Brief delay before resuming weather after closing or minimizing a covering window."
+  },
+  "debug-logging": {
+    "type": "switch",
+    "default": false,
+    "description": "Verbose debug logging",
+    "tooltip": "Logs detailed state transitions to ~/.xsession-errors for troubleshooting."
+  }
+}

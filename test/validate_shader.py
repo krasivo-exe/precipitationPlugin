@@ -149,9 +149,51 @@ def check_cjs_exports() -> None:
     print("[PASS] Cinnamon CJS module exports & static safety checks passed")
 
 
+def validate_settings_schema() -> None:
+    schema_path = os.path.join(EXT_DIR, "settings-schema.json")
+    require(os.path.isfile(schema_path), "settings-schema.json is missing")
+    with open(schema_path, "r", encoding="utf-8") as f:
+        schema = json.load(f)
+
+    layout = schema.get("layout")
+    require(isinstance(layout, dict) and layout.get("type") == "layout", "settings-schema.json missing layout")
+    pages = layout.get("pages", [])
+    require(len(pages) >= 1, "settings-schema.json layout must have at least one page")
+
+    valid_types = {"switch", "combobox", "scale", "colorchooser", "keybinding", "spinbutton", "entry", "header", "label"}
+    referenced_keys = set()
+    for page_id in pages:
+        page = layout.get(page_id)
+        require(isinstance(page, dict) and page.get("type") == "page", f"Invalid layout page: {page_id}")
+        for sec_id in page.get("sections", []):
+            sec = layout.get(sec_id)
+            require(isinstance(sec, dict) and sec.get("type") == "section", f"Invalid layout section: {sec_id}")
+            for k in sec.get("keys", []):
+                require(k in schema, f"Layout section '{sec_id}' references missing key '{k}'")
+                referenced_keys.add(k)
+                entry = schema[k]
+                require(entry.get("type") in valid_types, f"Key '{k}' has invalid widget type: {entry.get('type')}")
+                require("default" in entry, f"Key '{k}' is missing a default value")
+                if entry["type"] == "combobox":
+                    opts = entry.get("options", {})
+                    require(entry["default"] in opts.values(), f"Combobox '{k}' default not in options")
+                if entry["type"] == "scale":
+                    require(entry["min"] <= entry["default"] <= entry["max"], f"Scale '{k}' default out of [min, max]")
+                if "dependency" in entry:
+                    dep = entry["dependency"].lstrip("!").split("=")[0]
+                    require(dep in schema, f"Key '{k}' depends on unknown key '{dep}'")
+
+    for k in schema:
+        if k != "layout":
+            require(k in referenced_keys, f"Orphan key '{k}' in settings-schema.json not referenced in layout")
+
+    print(f"[PASS] settings-schema.json valid ({len(pages)} pages, {len(referenced_keys)} bound controls)")
+
+
 def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     validate_metadata()
+    validate_settings_schema()
     check_cjs_exports()
 
     validator = shutil.which("glslangValidator")

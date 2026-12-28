@@ -7,8 +7,11 @@ const GLib = imports.gi.GLib;
 const Meta = imports.gi.Meta;
 const Main = imports.ui.main;
 const Extension = imports.ui.extension;
+const Settings = imports.ui.settings;
 
 const UUID = 'snowy@shor';
+const HOTKEY_TOGGLE_ID = UUID + '-toggle-weather';
+const HOTKEY_CYCLE_ID = UUID + '-cycle-weather';
 const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
 
 let _controller = null;
@@ -22,7 +25,6 @@ let _metadata = null;
 function _loadLocalModules() {
     let modRoot = null;
 
-    // 1. Cinnamon 6.8+ forward-compatible API
     try {
         if (Extension && typeof Extension.getCurrentExtension === 'function') {
             let ext = Extension.getCurrentExtension();
@@ -34,7 +36,6 @@ function _loadLocalModules() {
         // Ignore and try Cinnamon 6.2-6.6 path
     }
 
-    // 2. Cinnamon 6.x per-UUID directory importer
     if (!modRoot) {
         try {
             if (imports.extensions && imports.extensions[UUID] && imports.extensions[UUID].config) {
@@ -53,7 +54,6 @@ function _loadLocalModules() {
         };
     }
 
-    // 3. Scoped fallback: append at lowest priority and immediately remove in finally
     if (_metadata && typeof _metadata.path === 'string' && _metadata.path.length > 0) {
         let added = false;
         if (imports.searchPath.indexOf(_metadata.path) === -1) {
@@ -93,23 +93,27 @@ function _isIgnoredWindowType(wType) {
     );
 }
 
+function _hasValidKeybinding(kb) {
+    return (typeof kb === 'string' && kb.replace(/:/g, '').trim().length > 0);
+}
+
 class SnowyController {
     constructor(modules) {
         this._Config = modules.Config;
         this._Physics = modules.Physics;
         this._Shader = modules.Shader;
 
+        this._settings = null;
+        this._s = {}; // Bound settings values populated by ExtensionSettings
+
         this._config = this._Config.getConfig();
         this._sim = new this._Physics.SnowSimulation(this._config);
 
-        // Dedicated sibling container pinned strictly above global.background_actor
-        // and strictly below every application window (even across Muffin restacking)
         this._bgActor = null;
         this._container = null;
-        // Per-monitor { monitorIndex, monitor, workArea, groundY, actor, effect, timeline, timelineSigId, paused, lastRenderUs }
         this._overlays = [];
 
-        this._signals = [];           // { obj, id }
+        this._signals = [];
         this._windowSignals = new Map();
         this._screensaverSubId = 0;
 
@@ -134,6 +138,186 @@ class SnowyController {
         }
     }
 
+    _initSettings() {
+        try {
+            this._settings = new Settings.ExtensionSettings(this._s, UUID);
+            let onChanged = () => this._onSettingsChanged();
+            let onHotkeysChanged = () => this._registerHotkeys();
+
+            let bindings = [
+                ['weather-enabled', 'weatherEnabled', onChanged],
+                ['weather-mode', 'weatherMode', onChanged],
+                ['density', 'density', onChanged],
+                ['speed', 'speed', onChanged],
+                ['opacity', 'opacity', onChanged],
+                ['wind-base', 'windBase', onChanged],
+                ['wind-gust-strength', 'windGustStrength', onChanged],
+                ['flake-size', 'flakeSize', onChanged],
+                ['snow-color-tint', 'snowColorTint', onChanged],
+                ['cursor-interaction', 'cursorInteraction', onChanged],
+                ['accumulation-enabled', 'accumulationEnabled', onChanged],
+                ['accumulation-max', 'accumulationMax', onChanged],
+                ['accumulation-build-minutes', 'accumulationBuildMinutes', onChanged],
+                ['rain-streak-length', 'rainStreakLength', onChanged],
+                ['rain-splashes-enabled', 'rainSplashesEnabled', onChanged],
+                ['rain-color-tint', 'rainColorTint', onChanged],
+                ['enable-all-monitors', 'enableAllMonitors', onChanged],
+                ['fps-limit', 'fpsLimit', onChanged],
+                ['pause-all-on-fullscreen', 'pauseAllOnFullscreen', onChanged],
+                ['pause-monitor-on-maximized', 'pauseMonitorOnMaximized', onChanged],
+                ['occlusion-coverage-threshold', 'occlusionCoverageThreshold', onChanged],
+                ['resume-delay-ms', 'resumeDelayMs', onChanged],
+                ['debug-logging', 'debugLogging', onChanged],
+                ['toggle-hotkey', 'toggleHotkey', onHotkeysChanged],
+                ['cycle-hotkey', 'cycleHotkey', onHotkeysChanged]
+            ];
+
+            for (let i = 0; i < bindings.length; i++) {
+                this._settings.bind(bindings[i][0], bindings[i][1], bindings[i][2]);
+            }
+
+            this._config = this._buildConfigFromSettings();
+            this._sim.updateConfig(this._config);
+        } catch (e) {
+            global.logError('[snowy@shor] ExtensionSettings init failed (using defaults): ' + e);
+            this._settings = null;
+        }
+    }
+
+    _buildConfigFromSettings() {
+        let s = this._s;
+        let buildSec = (typeof s.accumulationBuildMinutes === 'number' && Number.isFinite(s.accumulationBuildMinutes))
+            ? s.accumulationBuildMinutes * 60.0
+            : this._Config.DEFAULT_CONFIG.accumulationBuildSeconds;
+
+        return this._Config.getConfig({
+            weatherEnabled: s.weatherEnabled,
+            weatherMode: s.weatherMode,
+            density: s.density,
+            speed: s.speed,
+            opacity: s.opacity,
+            windBase: s.windBase,
+            windGustStrength: s.windGustStrength,
+            flakeSize: s.flakeSize,
+            colorTint: s.snowColorTint,
+            cursorInteraction: s.cursorInteraction,
+            accumulationEnabled: s.accumulationEnabled,
+            accumulationMax: s.accumulationMax,
+            accumulationBuildSeconds: buildSec,
+            rainStreakLength: s.rainStreakLength,
+            rainSplashesEnabled: s.rainSplashesEnabled,
+            rainColorTint: s.rainColorTint,
+            enableAllMonitors: s.enableAllMonitors,
+            fpsLimit: s.fpsLimit,
+            pauseAllOnFullscreen: s.pauseAllOnFullscreen,
+            pauseMonitorOnMaximized: s.pauseMonitorOnMaximized,
+            occlusionCoverageThreshold: s.occlusionCoverageThreshold,
+            resumeDelayMs: s.resumeDelayMs,
+            debugLogging: s.debugLogging
+        });
+    }
+
+    _onSettingsChanged() {
+        let prevAllMonitors = this._config.enableAllMonitors;
+        let prevEnabled = this._config.weatherEnabled;
+        this._config = this._buildConfigFromSettings();
+        this._sim.updateConfig(this._config);
+
+        if (!this._isEnabled) {
+            return;
+        }
+
+        if (prevAllMonitors !== this._config.enableAllMonitors) {
+            this._rebuildMonitorOverlays();
+            this._restackContainer();
+        } else {
+            this._pushStaticUniformsAll();
+        }
+
+        if (!this._config.weatherEnabled) {
+            this._pauseAllImmediate();
+            return;
+        }
+
+        // If user just switched weather back ON, resume immediately without waiting for resumeDelayMs
+        if (!prevEnabled && this._config.weatherEnabled && !this._screenLocked) {
+            this._allPaused = false;
+            this._lastSimTickUs = GLib.get_monotonic_time();
+        }
+
+        this._scheduleOcclusionCheck();
+    }
+
+    _registerHotkeys() {
+        this._unregisterHotkeys();
+        if (!this._isEnabled || !Main.keybindingManager) {
+            return;
+        }
+        try {
+            if (_hasValidKeybinding(this._s.toggleHotkey)) {
+                Main.keybindingManager.addHotKey(
+                    HOTKEY_TOGGLE_ID,
+                    this._s.toggleHotkey,
+                    () => this._onToggleHotkey()
+                );
+            }
+            if (_hasValidKeybinding(this._s.cycleHotkey)) {
+                Main.keybindingManager.addHotKey(
+                    HOTKEY_CYCLE_ID,
+                    this._s.cycleHotkey,
+                    () => this._onCycleHotkey()
+                );
+            }
+        } catch (e) {
+            global.logError('[snowy@shor] Hotkey registration error: ' + e);
+        }
+    }
+
+    _unregisterHotkeys() {
+        if (!Main.keybindingManager) {
+            return;
+        }
+        try { Main.keybindingManager.removeHotKey(HOTKEY_TOGGLE_ID); } catch (e) { /* ignore */ }
+        try { Main.keybindingManager.removeHotKey(HOTKEY_CYCLE_ID); } catch (e) { /* ignore */ }
+    }
+
+    _onToggleHotkey() {
+        let next = !this._config.weatherEnabled;
+        if (this._settings) {
+            this._settings.setValue('weather-enabled', next);
+        } else {
+            this._s.weatherEnabled = next;
+            this._onSettingsChanged();
+        }
+        this._log('Toggle hotkey -> weatherEnabled=' + next);
+    }
+
+    _onCycleHotkey() {
+        // Cycle: Snow -> Rain -> Off -> Snow
+        let nextEnabled = true;
+        let nextMode = this._config.weatherMode;
+
+        if (!this._config.weatherEnabled) {
+            nextEnabled = true;
+            nextMode = 'snow';
+        } else if (this._config.weatherMode === 'snow') {
+            nextEnabled = true;
+            nextMode = 'rain';
+        } else {
+            nextEnabled = false;
+        }
+
+        if (this._settings) {
+            this._settings.setValue('weather-mode', nextMode);
+            this._settings.setValue('weather-enabled', nextEnabled);
+        } else {
+            this._s.weatherMode = nextMode;
+            this._s.weatherEnabled = nextEnabled;
+            this._onSettingsChanged();
+        }
+        this._log('Cycle hotkey -> enabled=' + nextEnabled + ', mode=' + nextMode);
+    }
+
     enable() {
         if (this._isEnabled) {
             return;
@@ -151,14 +335,14 @@ class SnowyController {
             return;
         }
 
+        this._initSettings();
+
         this._bgActor = bgActor;
         this._container = new Clutter.Actor({
             name: 'snowy-wallpaper-container',
             reactive: false
         });
 
-        // Insert as a dedicated sibling right above global.background_actor
-        // (stays cleanly above wallpapers and strictly beneath nemo-desktop icons & windows)
         try {
             if (typeof bgParent.insert_child_above === 'function') {
                 bgParent.insert_child_above(this._container, bgActor);
@@ -173,11 +357,15 @@ class SnowyController {
             try { this._container.destroy(); } catch (_err) { /* ignore */ }
             this._container = null;
             this._bgActor = null;
+            if (this._settings) {
+                try { this._settings.finalize(); } catch (_e) { /* ignore */ }
+                this._settings = null;
+            }
             return;
         }
 
         this._isEnabled = true;
-        this._allPaused = false;
+        this._allPaused = !this._config.weatherEnabled;
         this._screenLocked = false;
         this._consecutiveFrameErrors = 0;
         this._lastSimTickUs = GLib.get_monotonic_time();
@@ -185,10 +373,14 @@ class SnowyController {
         this._rebuildMonitorOverlays();
         this._connectSignals();
         this._subscribeScreensaver();
+        this._registerHotkeys();
         this._restackContainer();
         this._scheduleOcclusionCheck();
 
-        global.log('[snowy@shor] Enabled on ' + this._overlays.length + ' monitor(s).');
+        global.log(
+            '[snowy@shor] Enabled (' + this._config.weatherMode + ') on ' +
+            this._overlays.length + ' monitor(s).'
+        );
     }
 
     disable() {
@@ -198,9 +390,15 @@ class SnowyController {
         this._isEnabled = false;
 
         this._cancelTimers();
+        this._unregisterHotkeys();
         this._unsubscribeScreensaver();
         this._disconnectSignals();
         this._destroyOverlays();
+
+        if (this._settings) {
+            try { this._settings.finalize(); } catch (e) { /* ignore */ }
+            this._settings = null;
+        }
 
         if (this._container) {
             try {
@@ -223,10 +421,6 @@ class SnowyController {
         global.log('[snowy@shor] Disabled.');
     }
 
-    /**
-     * Re-pin our snow container directly above global.background_actor so Muffin's
-     * sync_actor_stacking() can NEVER push snow above normal or tiled application windows.
-     */
     _restackContainer() {
         if (!this._isEnabled || !this._container) {
             return;
@@ -240,32 +434,11 @@ class SnowyController {
             if (bgActor.get_parent() === parent && typeof parent.set_child_above_sibling === 'function') {
                 parent.set_child_above_sibling(this._container, bgActor);
             } else if (typeof parent.set_child_below_sibling === 'function') {
-                // Fallback if bgActor moved: keep container at the bottom of its parent
                 parent.set_child_below_sibling(this._container, null);
             }
         } catch (e) {
             this._log('Restack container skipped: ' + e);
         }
-    }
-
-    /**
-     * Live-update configuration without restarting Cinnamon (Phase 2 GUI ready).
-     */
-    applyConfig(overrides) {
-        let prevAllMonitors = this._config.enableAllMonitors;
-        this._config = this._Config.getConfig(overrides);
-        this._sim.updateConfig(this._config);
-
-        if (!this._isEnabled) {
-            return;
-        }
-
-        if (prevAllMonitors !== this._config.enableAllMonitors) {
-            this._rebuildMonitorOverlays();
-        } else {
-            this._pushStaticUniformsAll();
-        }
-        this._scheduleOcclusionCheck();
     }
 
     _cancelTimers() {
@@ -299,10 +472,8 @@ class SnowyController {
         for (let i = 0; i < this._overlays.length; i++) {
             let ov = this._overlays[i];
 
-            // 1. Always stop & detach timeline BEFORE destroying the actor it is bound to
             this._stopOverlayTimeline(ov);
 
-            // 2. Isolate each teardown step so one error cannot leak subsequent GPU/actor resources
             if (ov.effect) {
                 try { ov.effect.enabled = false; } catch (e) { /* ignore */ }
             }
@@ -312,7 +483,6 @@ class SnowyController {
                 }
             }
             if (ov.effect) {
-                // Promptly reclaim offscreen FBO VRAM instead of waiting for SpiderMonkey GC
                 try {
                     if (typeof ov.effect.run_dispose === 'function') {
                         ov.effect.run_dispose();
@@ -356,6 +526,8 @@ class SnowyController {
 
     _pushStaticUniforms(ov) {
         let cfg = this._config;
+        let isRain = (cfg.weatherMode === 'rain');
+        let activeTint = isRain ? cfg.rainColorTint : cfg.colorTint;
         ov.effect.setStaticUniforms(
             ov.monitor.width,
             ov.monitor.height,
@@ -363,7 +535,10 @@ class SnowyController {
             cfg.flakeSize,
             cfg.opacity,
             cfg.cursorInteraction,
-            cfg.colorTint
+            activeTint,
+            isRain ? 1.0 : 0.0,
+            cfg.rainStreakLength,
+            cfg.rainSplashesEnabled ? 1.0 : 0.0
         );
     }
 
@@ -393,8 +568,7 @@ class SnowyController {
             this._onOverlayFrame(ov);
         });
 
-        // Respect current pause/lock state so modesets during fullscreen games never wake a timeline
-        if (!this._allPaused && !this._screenLocked && !ov.paused) {
+        if (!this._allPaused && !this._screenLocked && this._config.weatherEnabled && !ov.paused) {
             timeline.start();
         }
     }
@@ -408,7 +582,7 @@ class SnowyController {
         let monitors = Main.layoutManager.monitors || [];
         let primaryIdx = Main.layoutManager.primaryIndex || 0;
         let activeIndices = [];
-        let startHidden = this._allPaused || this._screenLocked;
+        let startHidden = this._allPaused || this._screenLocked || !this._config.weatherEnabled;
 
         for (let i = 0; i < monitors.length; i++) {
             if (!this._config.enableAllMonitors && i !== primaryIdx) {
@@ -422,8 +596,6 @@ class SnowyController {
             let wa = this._getWorkAreaSafe(i, mon);
             let groundY = Math.max(0.5, Math.min(1.0, ((wa.y + wa.height) - mon.y) / mon.height));
 
-            // Non-zero alpha dummy fill ensures Clutter allocates & paints the effect target;
-            // shader replaces cogl_color_out with pure premultiplied snow RGBA (0 alpha where clear).
             let actor = new Clutter.Actor({
                 x: mon.x,
                 y: mon.y,
@@ -469,7 +641,8 @@ class SnowyController {
     }
 
     _onOverlayFrame(ov) {
-        if (!this._isEnabled || this._allPaused || this._screenLocked || ov.paused || !ov.actor || !ov.actor.visible) {
+        if (!this._isEnabled || !this._config.weatherEnabled || this._allPaused || this._screenLocked ||
+            ov.paused || !ov.actor || !ov.actor.visible) {
             return;
         }
         if (!ov.effect || ov.effect.isFailed()) {
@@ -479,7 +652,6 @@ class SnowyController {
 
         let nowUs = GLib.get_monotonic_time();
 
-        // Optional FPS cap (0 = native per-monitor compositor vsync)
         if (!this._Physics.shouldRenderFrame(nowUs, ov.lastRenderUs, this._config.fpsLimit)) {
             return;
         }
@@ -488,19 +660,17 @@ class SnowyController {
         ov.lastRenderUs = nowUs;
 
         try {
-            // Advance shared simulation once per monotonic timestamp so multi-monitor ticks stay synchronized
             let simDt = (this._lastSimTickUs > 0) ? ((nowUs - this._lastSimTickUs) / 1000000.0) : (1.0 / 60.0);
             if (simDt > 0.0002) {
                 this._lastSimTickUs = nowUs;
                 this._sim.step(simDt);
             }
 
-            // Only poll pointer & update cursor wake when cursorInteraction is enabled
             let mx = -10.0;
             let my = -10.0;
             let mvx = 0.0;
             let mvy = 0.0;
-            if (this._config.cursorInteraction > 0.001) {
+            if (this._config.weatherMode === 'snow' && this._config.cursorInteraction > 0.001) {
                 if ((nowUs - this._lastPointerTickUs) > 2000) {
                     this._lastPointerTickUs = nowUs;
                     try {
@@ -545,7 +715,7 @@ class SnowyController {
                 global.logError('[snowy@shor] Frame render error: ' + e);
             }
             if (this._consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) {
-                global.logError('[snowy@shor] Too many consecutive frame errors; pausing snow to protect compositor.');
+                global.logError('[snowy@shor] Too many consecutive frame errors; pausing weather to protect compositor.');
                 this._pauseAllImmediate();
             }
         }
@@ -615,7 +785,6 @@ class SnowyController {
             return;
         }
 
-        // Connect 'unmanaged' first; never retain metaWin in _windowSignals without guaranteed cleanup
         let unmanagedId = 0;
         try {
             unmanagedId = metaWin.connect('unmanaged', () => {
@@ -684,7 +853,6 @@ class SnowyController {
                 }
             );
 
-            // Query initial lock state asynchronously
             Gio.DBus.session.call(
                 'org.cinnamon.ScreenSaver',
                 '/org/cinnamon/ScreenSaver',
@@ -728,7 +896,7 @@ class SnowyController {
         }
         this._screenLocked = locked;
         if (locked) {
-            this._log('Screen locked — pausing all snowfall.');
+            this._log('Screen locked — pausing all weather.');
             this._pauseAllImmediate();
         } else {
             this._log('Screen unlocked — evaluating monitors.');
@@ -743,7 +911,6 @@ class SnowyController {
             recheck();
         };
 
-        // Monitor hotplug / modeset changes
         this._connect(Main.layoutManager, 'monitors-changed', () => {
             this._rebuildMonitorOverlays();
             this._restackContainer();
@@ -755,7 +922,6 @@ class SnowyController {
         let screen = global.screen;
         let wm = global.window_manager;
 
-        // Prefer modern global.display & global.workspace_manager signals, falling back to global.screen
         this._connect(display, 'window-created', (_d, win) => {
             this._trackWindow(win);
             restackAndRecheck();
@@ -793,7 +959,6 @@ class SnowyController {
         });
         this._connect(wm, 'switch-workspace', restackAndRecheck);
 
-        // Attach to all currently open normal windows
         let actors = global.get_window_actors();
         for (let i = 0; i < actors.length; i++) {
             if (actors[i] && actors[i].meta_window) {
@@ -874,10 +1039,9 @@ class SnowyController {
             return;
         }
 
-        // Always keep container pinned strictly above background_actor and below all windows
         this._restackContainer();
 
-        if (this._screenLocked) {
+        if (this._screenLocked || !this._config.weatherEnabled) {
             this._pauseAllImmediate();
             return;
         }
@@ -949,26 +1113,23 @@ class SnowyController {
         }
 
         if (this._allPaused) {
-            // Brief grace delay before unhiding & restarting timelines together (no frozen frame!)
             if (!this._resumeTimeoutId) {
                 let delay = Math.max(0, this._config.resumeDelayMs || 0);
                 this._resumeTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                     this._resumeTimeoutId = 0;
-                    if (!this._isEnabled || this._screenLocked) {
+                    if (!this._isEnabled || this._screenLocked || !this._config.weatherEnabled) {
                         return GLib.SOURCE_REMOVE;
                     }
                     this._allPaused = false;
                     this._lastSimTickUs = GLib.get_monotonic_time();
-                    // Re-evaluate fresh state before resuming individual monitors
                     this._evaluateOcclusion();
-                    this._log('Resumed snowfall.');
+                    this._log('Resumed weather.');
                     return GLib.SOURCE_REMOVE;
                 });
             }
             return;
         }
 
-        // Apply per-monitor active/paused states independently (180Hz & 60Hz monitors independent)
         for (let k = 0; k < this._overlays.length; k++) {
             let ov = this._overlays[k];
             if (result.pausedByMonitor[ov.monitorIndex]) {

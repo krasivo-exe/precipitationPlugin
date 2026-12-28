@@ -2,15 +2,16 @@
 'use strict';
 
 /**
- * Portable GLSL 1.20 / GLSL ES 1.00 / Cogl-compatible fragment shader for Snowy Desktop Wallpaper.
+ * Portable GLSL 1.20 / GLSL ES 1.00 / Cogl-compatible unified weather fragment shader
+ * for Snowy Desktop Wallpaper (v0.4.0).
  *
- * Design highlights:
- *  - 6 parallax depth layers (distant atmospheric mist -> crisp mid-field -> soft foreground bokeh)
- *  - Shifted 2x2 neighborhood evaluation (max_offset + max_radius <= 0.83 < 1.0 -> zero clipping)
- *  - Exact periodic wrapping at 1024s & cell mod 256 for BOTH vertical fall, horizontal wind,
- *    and individual sway oscillators -> zero seam and zero float32 drift at 180Hz forever
- *  - Rigid-body cursor wake (displaces flake centers without distorting flake shapes)
- *  - Soft organic snowbank accumulation along the monitor's work-area bottom edge
+ * Modes (selected instantaneously via u_weather.x with zero pipeline rebuild):
+ *  - Mode 0 (Snow): 6-layer crisp classic parallax snowfall + drift-pocket sculpted snowbank
+ *  - Mode 1 (Rain): 5-layer crisp angled rain streaks + bouncing panel-top splash ripples
+ *
+ * Engineering guarantees:
+ *  - Shifted 2x2 neighborhood evaluation (zero clipping)
+ *  - Exact periodic wrapping at 1024s & cell mod 256 -> zero seam & zero float32 drift forever
  *  - Strict GLSL spec compliance (ascending smoothstep edges, premultiplied alpha output)
  */
 
@@ -23,7 +24,8 @@ var SHADER_DECLARATIONS = [
     'uniform vec2  u_mouse_vel;',
     'uniform vec4  u_params;',    // x=density, y=flakeSize, z=opacity, w=cursorStrength
     'uniform vec2  u_accum;',     // x=accumAmount [0..1], y=groundY [0..1]
-    'uniform vec3  u_tint;',      // RGB snow tint
+    'uniform vec3  u_tint;',      // Active weather RGB tint
+    'uniform vec4  u_weather;',   // x=mode (0=snow, 1=rain), y=rainStreakLen, z=rainSplashes, w=reserved
     '',
     '// Stable 2D -> 3D hash without trig precision drift (portable across NVIDIA/AMD/Intel)',
     'vec3 snowy_hash32(vec2 p) {',
@@ -136,7 +138,7 @@ var SHADER_DECLARATIONS = [
     '    return clamp(accum, 0.0, 1.0);',
     '}',
     '',
-    'vec4 snowy_render(vec2 uv) {',
+    'vec4 snowy_render_snow(vec2 uv) {',
     '    float resX = max(u_resolution.x, 1.0);',
     '    float resY = max(u_resolution.y, 1.0);',
     '    float aspect = resX / resY;',
@@ -219,7 +221,6 @@ var SHADER_DECLARATIONS = [
     '        float maxH = max(frontH, backH);',
     '',
     '        if (maxH > 0.0005 && distFromGround >= 0.0 && distFromGround < maxH + aaEdge * 2.5) {',
-    '            // Front drift layer: height-based opacity ramp prevents thin bright edge lines',
     '            if (frontH > 0.0005) {',
     '                float frontMask = 1.0 - smoothstep(max(frontH - aaEdge, 0.0), frontH + aaEdge, distFromGround);',
     '                float frontPresence = smoothstep(0.0005, 0.011, frontH);',
@@ -230,7 +231,6 @@ var SHADER_DECLARATIONS = [
     '                    vec3 frontCol = mix(u_tint * vec3(0.84, 0.89, 0.96), nearColor, pow(crest, 0.65));',
     '                    frontCol = min(frontCol + vec3(rimHighlight), vec3(1.0));',
     '',
-    '                    // Delicate winter ice-crystal glints near the crest',
     '                    vec3 spRnd = snowy_hash32(floor(vec2(uv.x * resX, uv.y * resY) * 0.35));',
     '                    float sparkle = smoothstep(0.986, 1.0, spRnd.x)',
     '                        * (0.5 + 0.5 * sin(u_time * 0.00613592315 * 360.0 + spRnd.y * 25.0))',
@@ -243,7 +243,6 @@ var SHADER_DECLARATIONS = [
     '                }',
     '            }',
     '',
-    '            // Back snow mound peeking gently behind the front drift',
     '            if (backH > 0.0005) {',
     '                float backMask = 1.0 - smoothstep(max(backH - aaEdge * 1.6, 0.0), backH + aaEdge * 1.6, distFromGround);',
     '                float backPresence = smoothstep(0.0005, 0.014, backH);',
@@ -274,6 +273,202 @@ var SHADER_DECLARATIONS = [
     '    alpha = clamp(alpha * masterOpacity, 0.0, 1.0);',
     '    vec3 premulRgb = clamp(col * masterOpacity, vec3(0.0), vec3(alpha));',
     '    return vec4(premulRgb, alpha);',
+    '}',
+    '',
+    '// Crisp single parallax rain streak layer (fallSpeed is exact multiple of 0.25 for 1024s seamless wrap)',
+    'float rain_layer(',
+    '    vec2 p,',
+    '    float layerIdx,',
+    '    float colScale,',
+    '    float rowScale,',
+    '    float fallSpeed,',
+    '    float streakWidth,',
+    '    float streakLenMul,',
+    '    float density,',
+    '    float slant,',
+    '    float timeSec',
+    ') {',
+    '    // Shear X linearly with Y for a natural angled rainfall direction',
+    '    vec2 rp = vec2(p.x - p.y * slant, p.y);',
+    '    vec2 g = vec2(rp.x * colScale + layerIdx * 19.37, rp.y * rowScale - timeSec * fallSpeed + layerIdx * 37.13);',
+    '',
+    '    vec2 cell = floor(g);',
+    '    vec2 f = fract(g);',
+    '    vec3 rnd = snowy_hash32(cell + vec2(layerIdx * 53.0, layerIdx * 29.0));',
+    '',
+    '    float keepProb = clamp(density * (0.34 + 0.14 * (1.0 - layerIdx / 4.0)), 0.05, 0.92);',
+    '    if (rnd.z > keepProb) {',
+    '        return 0.0;',
+    '    }',
+    '',
+    '    float dropX = 0.18 + rnd.x * 0.64;',
+    '    float dx = abs(f.x - dropX);',
+    '    if (dx > streakWidth) {',
+    '        return 0.0;',
+    '    }',
+    '',
+    '    // Drop head near bottom of streak (larger f.y in top-down Cogl coords), tail trails upward',
+    '    float len = clamp((0.36 + 0.34 * rnd.y) * streakLenMul, 0.18, 0.88);',
+    '    float headY = len + (1.0 - len) * fract(rnd.x * 11.7 + rnd.y * 5.3);',
+    '    float tailY = headY - len;',
+    '',
+    '    if (f.y < tailY || f.y > headY) {',
+    '        return 0.0;',
+    '    }',
+    '',
+    '    // Smooth horizontal cross-section + bright teardrop leading tip tapering to delicate tail',
+    '    float xProf = 1.0 - smoothstep(streakWidth * 0.18, streakWidth, dx);',
+    '    float along = clamp((f.y - tailY) / max(len, 0.001), 0.0, 1.0);',
+    '    float tailFade = pow(along, 1.7);',
+    '    float tipFade = 1.0 - smoothstep(0.86, 1.0, along);',
+    '    float glint = 0.68 + 0.32 * fract(rnd.z * 23.1);',
+    '',
+    '    return xProf * tailFade * tipFade * glint;',
+    '}',
+    '',
+    '// Tiny bouncing raindrop splashes & surface ripples along the top edge of the bottom panel',
+    'float rain_splashes(vec2 uv, float aspect, float resY, float groundY, float density, float timeSec) {',
+    '    float distFromGround = groundY - uv.y;',
+    '    float maxSplashH = 0.024;',
+    '    if (distFromGround < 0.0 || distFromGround > maxSplashH) {',
+    '        return 0.0;',
+    '    }',
+    '',
+    '    float splashScale = 22.0;',
+    '    float xScaled = uv.x * aspect * splashScale;',
+    '    float baseCol = floor(xScaled);',
+    '    float accum = 0.0;',
+    '    float keepProb = clamp(density * 0.62, 0.08, 0.95);',
+    '    float pxNorm = 1.0 / max(resY, 1.0);',
+    '',
+    '    // Evaluate neighbor splash cells [-1..1] so horizontal ripples never clip at cell boundaries',
+    '    for (int ox = -1; ox <= 1; ox++) {',
+    '        float colId = baseCol + float(ox);',
+    '        // Two staggered sub-cycles per column for lively, non-periodic-looking impacts',
+    '        for (int sub = 0; sub <= 1; sub++) {',
+    '            float rate = (sub == 0) ? 1.50 : 2.25;',
+    '            vec3 colSeed = snowy_hash32(vec2(colId * 1.31 + float(sub) * 37.0, float(sub) * 19.0 + 3.0));',
+    '            float tPhase = timeSec * rate + colSeed.x * 13.7;',
+    '            float cycleNum = floor(tPhase);',
+    '            float age = fract(tPhase);',
+    '',
+    '            vec3 rnd = snowy_hash32(vec2(colId + float(sub) * 71.0, cycleNum));',
+    '            if (rnd.z > keepProb) {',
+    '                continue;',
+    '            }',
+    '',
+    '            // Active splash lives over the first 46% of its cycle, then rests cleanly',
+    '            float life = age / 0.46;',
+    '            if (life >= 1.0) {',
+    '                continue;',
+    '            }',
+    '',
+    '            float cx = colId + 0.15 + rnd.x * 0.70;',
+    '            float dxWorld = (xScaled - cx) / splashScale;',
+    '            float fade = (1.0 - smoothstep(0.50, 1.0, life)) * smoothstep(0.0, 0.08, life);',
+    '',
+    '            // 1. Expanding elliptical surface ripple right on the panel top edge',
+    '            float rippleR = (0.002 + 0.011 * life) * (0.75 + 0.45 * rnd.y);',
+    '            float ringDist = abs(abs(dxWorld) - rippleR);',
+    '            float rippleLine = (1.0 - smoothstep(0.0, pxNorm * 2.2, ringDist))',
+    '                * (1.0 - smoothstep(0.0, pxNorm * 3.8, distFromGround));',
+    '            accum += rippleLine * fade * 0.58;',
+    '',
+    '            // 2. Asymmetric parabolic bouncing micro-droplets arching from impact',
+    '            float peakL = 0.0045 + 0.0080 * rnd.y;',
+    '            float peakR = 0.0040 + 0.0075 * fract(rnd.z * 11.3);',
+    '            float arcYL = 4.0 * peakL * life * (1.0 - life);',
+    '            float arcYR = 4.0 * peakR * life * (1.0 - life);',
+    '            float spreadL = (0.002 + 0.009 * life) * (0.65 + 0.55 * rnd.x);',
+    '            float spreadR = (0.002 + 0.010 * life) * (0.60 + 0.60 * colSeed.y);',
+    '            float dropRad = max(pxNorm * 2.1, 0.0013);',
+    '',
+    '            float dL = length(vec2(dxWorld + spreadL, distFromGround - arcYL));',
+    '            float dR = length(vec2(dxWorld - spreadR, distFromGround - arcYR));',
+    '            float mDrop = (1.0 - smoothstep(dropRad * 0.25, dropRad, dL))',
+    '                + (1.0 - smoothstep(dropRad * 0.25, dropRad, dR));',
+    '            accum += mDrop * fade * 0.72;',
+    '        }',
+    '    }',
+    '',
+    '    return clamp(accum, 0.0, 1.0);',
+    '}',
+    '',
+    'vec4 snowy_render_rain(vec2 uv) {',
+    '    float resX = max(u_resolution.x, 1.0);',
+    '    float resY = max(u_resolution.y, 1.0);',
+    '    float aspect = resX / resY;',
+    '    float groundY = u_accum.y;',
+    '',
+    '    // Raindrops land on the top edge of the bottom panel cleanly',
+    '    if (groundY < 0.999 && uv.y > groundY + 0.002) {',
+    '        return vec4(0.0, 0.0, 0.0, 0.0);',
+    '    }',
+    '',
+    '    float dpiScale = mix(1.0, resY / 1080.0, 0.35);',
+    '    vec2 p = vec2((uv.x - 0.5) * aspect, uv.y) * dpiScale;',
+    '',
+    '    float density = u_params.x;',
+    '    float masterOpacity = clamp(u_params.z, 0.0, 1.0);',
+    '    float streakLen = clamp(u_weather.y, 0.4, 2.2);',
+    '    float splashesOn = u_weather.z;',
+    '',
+    '    // Natural breeze slant angle driven continuously by windTilt',
+    '    float slant = clamp(0.09 + u_wind_tilt * 0.22, -0.34, 0.34);',
+    '',
+    '    // 5 crisp parallax rain layers (speeds are exact multiples of 0.25 for 1024s seamless wrap)',
+    '    float r0 = rain_layer(p, 0.0, 66.0, 10.5,  6.50, 0.048, streakLen, density, slant * 0.72, u_time);',
+    '    float r1 = rain_layer(p, 1.0, 52.0,  8.5,  8.50, 0.046, streakLen, density, slant * 0.84, u_time);',
+    '    float r2 = rain_layer(p, 2.0, 40.0,  7.0, 11.00, 0.044, streakLen, density, slant * 0.96, u_time);',
+    '    float r3 = rain_layer(p, 3.0, 30.0,  5.6, 14.00, 0.042, streakLen, density, slant * 1.08, u_time);',
+    '    float r4 = rain_layer(p, 4.0, 23.0,  4.5, 17.50, 0.040, streakLen, density, slant * 1.18, u_time);',
+    '',
+    '    vec3 farCol  = u_tint * vec3(0.84, 0.90, 1.00);',
+    '    vec3 midCol  = u_tint * vec3(0.95, 0.98, 1.00);',
+    '    vec3 nearCol = min(u_tint * vec3(1.06, 1.06, 1.08), vec3(1.0));',
+    '',
+    '    float a0 = r0 * 0.24;',
+    '    float a1 = r1 * 0.35;',
+    '    float a2 = r2 * 0.48;',
+    '    float a3 = r3 * 0.62;',
+    '    float a4 = r4 * 0.76;',
+    '',
+    '    vec3 col = vec3(0.0);',
+    '    float alpha = 0.0;',
+    '    float w;',
+    '    w = a4 * (1.0 - alpha); col += nearCol * w; alpha += w;',
+    '    w = a3 * (1.0 - alpha); col += nearCol * w; alpha += w;',
+    '    w = a2 * (1.0 - alpha); col += midCol  * w; alpha += w;',
+    '    w = a1 * (1.0 - alpha); col += farCol  * w; alpha += w;',
+    '    w = a0 * (1.0 - alpha); col += farCol  * w; alpha += w;',
+    '',
+    '    // Soft clip right at groundY so streaks dissolve neatly into splashes on the panel edge',
+    '    if (groundY < 0.999) {',
+    '        float groundClip = 1.0 - smoothstep(max(groundY - 0.002, 0.0), groundY + 0.001, uv.y);',
+    '        col *= groundClip;',
+    '        alpha *= groundClip;',
+    '    }',
+    '',
+    '    // Crisp tiny splashes & surface ripples along the top of the bottom panel',
+    '    if (splashesOn > 0.5) {',
+    '        float sp = rain_splashes(uv, aspect, resY, groundY, density, u_time);',
+    '        if (sp > 0.001) {',
+    '            float sw = sp * 0.85 * (1.0 - alpha);',
+    '            col += nearCol * sw;',
+    '            alpha += sw;',
+    '        }',
+    '    }',
+    '',
+    '    alpha = clamp(alpha * masterOpacity, 0.0, 1.0);',
+    '    vec3 premulRgb = clamp(col * masterOpacity, vec3(0.0), vec3(alpha));',
+    '    return vec4(premulRgb, alpha);',
+    '}',
+    '',
+    'vec4 snowy_render(vec2 uv) {',
+    '    if (u_weather.x > 0.5) {',
+    '        return snowy_render_rain(uv);',
+    '    }',
+    '    return snowy_render_snow(uv);',
     '}'
 ].join('\n');
 
@@ -307,7 +502,6 @@ function createSnowEffect() {
             ? Cinnamon.SnippetHook.FRAGMENT
             : Cogl.SnippetHook.FRAGMENT;
 
-        // Unique GTypeName prevents registration collisions on Looking Glass hot-reload
         var uniqueTypeName = 'SnowyGLSLEffect_' + GLib.get_monotonic_time();
 
         _SnowGLSLEffectClass = GObject.registerClass(
@@ -324,15 +518,14 @@ function createSnowEffect() {
                     // Pre-allocated uniform scratch buffers (zero per-frame JS array allocations)
                     this._buf1 = [0.0];
                     this._buf2 = [0.0, 0.0];
-                    this._buf3 = [0.0, 0.0, 0.0];
-                    this._buf4 = [0.0, 0.0, 0.0, 0.0];
 
-                    // Cached static uniforms (re-uploaded after pipeline rebuild or config/resize change)
+                    // Cached static uniforms
                     this._staticDirty = true;
                     this._staticResW = 1920.0;
                     this._staticResH = 1080.0;
-                    this._staticParams = [1.0, 1.0, 0.9, 0.85];
-                    this._staticTint = [0.95, 0.97, 1.0];
+                    this._staticParams = [1.0, 1.0, 0.95, 0.0];
+                    this._staticTint = [0.98, 0.99, 1.0];
+                    this._staticWeather = [0.0, 1.0, 1.0, 0.0];
 
                     // Dirty-check state for rarely changing dynamic uniforms
                     this._lastMouseX = NaN;
@@ -344,7 +537,6 @@ function createSnowEffect() {
                 }
 
                 vfunc_build_pipeline() {
-                    // is_replace = true avoids sampling the dummy actor texture completely
                     this.add_glsl_snippet(
                         fragHook,
                         SHADER_DECLARATIONS,
@@ -375,7 +567,8 @@ function createSnowEffect() {
                         mouseVel: this.get_uniform_location('u_mouse_vel'),
                         params: this.get_uniform_location('u_params'),
                         accum: this.get_uniform_location('u_accum'),
-                        tint: this.get_uniform_location('u_tint')
+                        tint: this.get_uniform_location('u_tint'),
+                        weather: this.get_uniform_location('u_weather')
                     };
                     if (locs.time >= 0 && locs.resolution >= 0) {
                         this._locs = locs;
@@ -394,7 +587,18 @@ function createSnowEffect() {
                     return this._pipelineFailed;
                 }
 
-                setStaticUniforms(width, height, density, flakeSize, opacity, cursorStr, tint) {
+                setStaticUniforms(
+                    width,
+                    height,
+                    density,
+                    flakeSize,
+                    opacity,
+                    cursorStr,
+                    tint,
+                    modeNum,
+                    rainStreakLen,
+                    rainSplashes
+                ) {
                     this._staticResW = width;
                     this._staticResH = height;
                     this._staticParams[0] = density;
@@ -404,6 +608,10 @@ function createSnowEffect() {
                     this._staticTint[0] = tint[0];
                     this._staticTint[1] = tint[1];
                     this._staticTint[2] = tint[2];
+                    this._staticWeather[0] = modeNum;
+                    this._staticWeather[1] = rainStreakLen;
+                    this._staticWeather[2] = rainSplashes;
+                    this._staticWeather[3] = 0.0;
                     this._staticDirty = true;
                 }
 
@@ -430,6 +638,9 @@ function createSnowEffect() {
                         }
                         if (l.tint >= 0) {
                             this.set_uniform_float(l.tint, 3, this._staticTint);
+                        }
+                        if (l.weather >= 0) {
+                            this.set_uniform_float(l.weather, 4, this._staticWeather);
                         }
                         this._staticDirty = false;
                     }

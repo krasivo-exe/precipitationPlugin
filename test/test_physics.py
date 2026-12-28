@@ -88,7 +88,20 @@ def test_periodic_wrap_and_clipping_math() -> None:
     omega = float(m_omega.group(1))
     require(abs(omega * period - 2.0 * math.pi) < 1e-6, "swayOmega must equal 2*PI / 1024")
 
-    print("[PASS] 1024s wrap math (fall + wind + even swayY) & worst-case 2x2 clipping invariant verified")
+    # Verify all 5 rain_layer fall speeds wrap cleanly at 1024s modulo 256
+    rain_calls = re.findall(
+        r"rain_layer\([^,]+,\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+),",
+        shdr,
+    )
+    require(len(rain_calls) == 5, f"Expected 5 rain parallax layers, found {len(rain_calls)}")
+    for r_idx, _cs, _rs, r_speed_s in rain_calls:
+        r_cycles = (float(r_speed_s) * period) / 256.0
+        require(
+            abs(r_cycles - round(r_cycles)) < 1e-9,
+            f"Rain layer {r_idx} fallSpeed={r_speed_s} does not wrap seamlessly at {period}s",
+        )
+
+    print("[PASS] 1024s wrap math (6 snow layers + 5 rain layers + even swayY) & 2x2 clipping invariant verified")
 
 
 def run_js_runtime_tests_if_available() -> None:
