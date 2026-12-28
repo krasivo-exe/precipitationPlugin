@@ -251,9 +251,9 @@ static int run_resolution_bench(
     GLint loc_tint = glGetUniformLocation(prog, "u_tint");
 
     glUniform2f(loc_res, (float)w, (float)h);
-    glUniform4f(loc_params, 1.0f, 1.0f, 0.90f, 0.85f);
-    glUniform2f(loc_accum, 0.85f, groundY);
-    glUniform3f(loc_tint, 0.95f, 0.97f, 1.00f);
+    glUniform4f(loc_params, 1.0f, 1.0f, 0.95f, 0.0f);
+    glUniform2f(loc_accum, 1.0f, groundY);
+    glUniform3f(loc_tint, 0.98f, 0.99f, 1.00f);
 
     /* Warmup frames */
     for (int i = 0; i < 15; i++) {
@@ -261,8 +261,8 @@ static int run_resolution_bench(
         glUniform1f(loc_time, t);
         glUniform1f(loc_wind_off, t * 0.22f);
         glUniform1f(loc_wind_tilt, 0.35f);
-        glUniform2f(loc_mouse, 0.62f, 0.44f);
-        glUniform2f(loc_mouse_vel, 1.1f, -0.35f);
+        glUniform2f(loc_mouse, -10.0f, -10.0f);
+        glUniform2f(loc_mouse_vel, 0.0f, 0.0f);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     glFinish();
@@ -274,8 +274,8 @@ static int run_resolution_bench(
         glUniform1f(loc_time, t);
         glUniform1f(loc_wind_off, t * 0.22f);
         glUniform1f(loc_wind_tilt, 0.35f);
-        glUniform2f(loc_mouse, 0.62f, 0.44f);
-        glUniform2f(loc_mouse_vel, 1.1f, -0.35f);
+        glUniform2f(loc_mouse, -10.0f, -10.0f);
+        glUniform2f(loc_mouse_vel, 0.0f, 0.0f);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     glFinish();

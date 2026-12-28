@@ -45,6 +45,7 @@ function SnowSimulation(config) {
     this._gustPhase3 = TWO_PI - 0.8;
 
     this.accumulation = 0.0;
+    this._accumElapsed = 0.0;
 
     // Per-monitor smoothed cursor state keyed by monitor index
     this._cursors = {};
@@ -148,16 +149,22 @@ SnowSimulation.prototype.step = function (rawDt) {
     // Normalized wind slant for subtle flake tilt/sway bias
     this.windTilt = clamp(this.windVelocity * 1.5, -1.0, 1.0);
 
-    // Soft snow accumulation along the bottom work-area edge
+    // Gradually growing sculpted snowbank along the bottom work-area edge
+    // Uses an ease-out growth curve: visible dusting quickly, full drifts over accumulationBuildSeconds
     if (cfg.accumulationEnabled && cfg.accumulationMax > 0.0) {
         var buildSec = clamp(cfg.accumulationBuildSeconds, 1.0, 3600.0);
         var targetAccum = clamp(cfg.accumulationMax, 0.0, 1.0);
-        if (this.accumulation < targetAccum) {
-            this.accumulation = Math.min(targetAccum, this.accumulation + (targetAccum * dt) / buildSec);
+        this._accumElapsed = Math.min(buildSec, this._accumElapsed + dt);
+        var progress = clamp(this._accumElapsed / buildSec, 0.0, 1.0);
+        var curve = 1.0 - Math.pow(1.0 - progress, 1.65);
+        var desired = targetAccum * curve;
+        if (this.accumulation < desired) {
+            this.accumulation = desired;
         } else if (this.accumulation > targetAccum) {
             this.accumulation = Math.max(targetAccum, this.accumulation - dt * 0.25);
         }
     } else {
+        this._accumElapsed = Math.max(0.0, this._accumElapsed - dt * 4.0);
         this.accumulation = Math.max(0.0, this.accumulation - dt * 0.5);
     }
 };

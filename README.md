@@ -2,15 +2,13 @@
 
 A GPU-accelerated native **Linux Mint Cinnamon** extension that renders silky-smooth **60–180+ FPS** parallax snowfall directly above your desktop wallpaper (and cleanly behind desktop icons & windows).
 
-## Features (v0.2.0)
+## Features (v0.3.0)
 
 - **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader inside Muffin's OpenGL/Cogl compositor — strictly GLSL 1.20 / GLSL ES 1.00 compliant across NVIDIA, AMD, and Intel GPUs on any architecture.
-- **6-Layer Parallax Snowfall**: Distant cool-tinted atmospheric flakes, crisp mid-field snow with individual horizontal flutter, and soft out-of-focus foreground bokeh flakes.
+- **6-Layer Crisp Classic Parallax Snowfall**: Sharper, smaller, bright snow-white flakes across 6 parallax depth layers (no blurry camera-bokeh blobs) with gentle individual flutter and winter sparkle.
 - **Per-Monitor Native Refresh Rate**: Dedicated overlay & independent `Clutter.Timeline` per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), with zero-churn uniform buffers, optional `fpsLimit` capping, and DPI-normalized flake sizing.
 - **Continuous Organic Wind & Gusts**: Multi-octave wind velocity integrated smoothly into horizontal drift, mathematically wrapped at 1024s across vertical fall, horizontal wind, and sway oscillators with zero seam or float32 drift even over weeks of uptime.
-- **Subtle Interactivity**:
-  - Rigid-body cursor wake/breeze that softly parts nearby flakes without distorting their shape.
-  - Delicate organic snowbank accumulation resting right along each monitor's bottom work-area edge (automatically sitting above Cinnamon's bottom panel).
+- **Growing Sculpted Dual-Layer Snowbank**: An organic two-layer rolling snowdrift rests right on top of each monitor's bottom work-area edge (automatically sitting above Cinnamon's bottom panel), starting with a quick dusting and gradually growing over ~10 minutes of active snowfall. *(Cursor wake is off by default and kept ready for Phase 2 GUI settings.)*
 - **Smart Gaming, Occlusion & Lock-Screen Auto-Pause**: Automatically pauses per monitor when covered by a maximized/near-fullscreen window, pauses all monitors (0% CPU, 0% GPU) during fullscreen apps/games (including unredirected fullscreen via `get_monitor_in_fullscreen`), and pauses while locked via `org.cinnamon.ScreenSaver`.
 
 ## Installation (Host Terminal)

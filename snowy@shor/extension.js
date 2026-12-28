@@ -464,36 +464,45 @@ class SnowyController {
                 this._sim.step(simDt);
             }
 
-            // Cache global pointer lookup within a 2ms window so multiple monitors share one query
-            if (this._config.cursorInteraction > 0.001 && (nowUs - this._lastPointerTickUs) > 2000) {
-                this._lastPointerTickUs = nowUs;
-                try {
-                    let ptr = global.get_pointer();
-                    this._pointerX = ptr[0];
-                    this._pointerY = ptr[1];
-                } catch (e) {
-                    this._pointerX = -10000;
-                    this._pointerY = -10000;
+            // Only poll pointer & update cursor wake when cursorInteraction is enabled
+            let mx = -10.0;
+            let my = -10.0;
+            let mvx = 0.0;
+            let mvy = 0.0;
+            if (this._config.cursorInteraction > 0.001) {
+                if ((nowUs - this._lastPointerTickUs) > 2000) {
+                    this._lastPointerTickUs = nowUs;
+                    try {
+                        let ptr = global.get_pointer();
+                        this._pointerX = ptr[0];
+                        this._pointerY = ptr[1];
+                    } catch (e) {
+                        this._pointerX = -10000;
+                        this._pointerY = -10000;
+                    }
                 }
+                let monDt = (prevRenderUs > 0) ? ((nowUs - prevRenderUs) / 1000000.0) : (1.0 / 60.0);
+                let cState = this._sim.updateCursor(
+                    ov.monitorIndex,
+                    this._pointerX,
+                    this._pointerY,
+                    ov.monitor,
+                    monDt
+                );
+                mx = cState.smoothX;
+                my = cState.smoothY;
+                mvx = cState.vx;
+                mvy = cState.vy;
             }
-
-            let monDt = (prevRenderUs > 0) ? ((nowUs - prevRenderUs) / 1000000.0) : (1.0 / 60.0);
-            let cState = this._sim.updateCursor(
-                ov.monitorIndex,
-                this._pointerX,
-                this._pointerY,
-                ov.monitor,
-                monDt
-            );
 
             ov.effect.updateDynamicUniforms(
                 this._sim.time,
                 this._sim.windOffset,
                 this._sim.windTilt,
-                cState.smoothX,
-                cState.smoothY,
-                cState.vx,
-                cState.vy,
+                mx,
+                my,
+                mvx,
+                mvy,
                 this._sim.accumulation,
                 ov.groundY
             );

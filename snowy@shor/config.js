@@ -18,22 +18,22 @@ var DEFAULT_CONFIG = {
     flakeSize: 1.0,
 
     // Overall opacity (0.0 - 1.0)
-    opacity: 0.90,
+    opacity: 0.95,
 
-    // Subtle cool-white snow tint (harmonizes with Nord/dark wallpapers, still bright on light ones)
-    colorTint: [0.95, 0.97, 1.0],
+    // Clean bright classic snow white (subtle cool tone on distant layers handled in shader)
+    colorTint: [0.98, 0.99, 1.0],
 
     // Base wind drift & organic gust strength (in horizontal grid units/sec)
     windBase: 0.14,
     windGustStrength: 0.24,
 
-    // Subtle cursor wake interaction (0.0 = off, 1.0 = gentle breeze)
-    cursorInteraction: 0.85,
+    // Cursor wake interaction disabled by default (kept ready for Phase 2 GUI toggle)
+    cursorInteraction: 0.0,
 
-    // Soft bottom snow accumulation drift along the work-area edge
+    // Growing sculpted snowbank drift along the monitor's bottom work-area edge
     accumulationEnabled: true,
-    accumulationMax: 0.85,
-    accumulationBuildSeconds: 90.0,
+    accumulationMax: 1.0,
+    accumulationBuildSeconds: 600.0,
 
     // Frame rate control:
     //   0   = Native per-monitor compositor vsync (180Hz on primary, 60Hz on secondary)
@@ -73,7 +73,7 @@ function _toBool(val, fallback) {
 function parseColorTint(value, fallback) {
     var fb = (Array.isArray(fallback) && fallback.length === 3)
         ? [fallback[0], fallback[1], fallback[2]]
-        : [0.95, 0.97, 1.0];
+        : [0.98, 0.99, 1.0];
 
     if (Array.isArray(value) && value.length >= 3) {
         var r = value[0];

@@ -50,17 +50,25 @@ assert(cfg.speed === 0.05, 'negative speed should clamp to 0.05');
 assert(cfg.opacity === 1.0, 'opacity > 1 should clamp to 1.0');
 assert(Math.abs(cfg.colorTint[0] - 242 / 255) < 1e-4, 'CSS rgb() tint should parse');
 assert(cfg.enableAllMonitors === true, 'non-boolean override should fall back to default');
+assert(Config.DEFAULT_CONFIG.cursorInteraction === 0.0, 'cursorInteraction should default to 0.0 (disabled)');
 
 var hexTint = Config.parseColorTint('#88c0d0');
 assert(Math.abs(hexTint[0] - 0x88 / 255) < 1e-4, 'Hex color tint should parse');
 
-// 2. Simulation NaN guard, phase wrap, cursor reset & prune
+// 2. Simulation NaN guard, phase wrap, growing snowbank curve, cursor reset & prune
 var sim = new Physics.SnowSimulation(Config.getConfig());
 sim.step(NaN);
 assert(Number.isFinite(sim.time) && Number.isFinite(sim.windOffset), 'step(NaN) must not poison state');
+assert(sim.accumulation === 0.0, 'accumulation should start at 0');
 for (var i = 0; i < 600; i++) {
     sim.step(1.0 / 60.0);
 }
+var accum10s = sim.accumulation;
+assert(accum10s > 0.01 && accum10s < 0.2, 'snowbank should begin dusting cleanly after 10s');
+for (var j = 0; j < 6000; j++) {
+    sim.step(0.1);
+}
+assert(sim.accumulation > 0.99, 'snowbank should grow to full accumulationMax over build period');
 assert(sim.time >= 0 && sim.time < Physics.PERIOD_SECONDS, 'sim.time must stay in [0, 1024)');
 assert(sim.windOffset >= 0 && sim.windOffset < Physics.PERIOD_SECONDS, 'windOffset must stay in [0, 1024)');
 
