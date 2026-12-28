@@ -283,12 +283,12 @@ class SnowyController {
 
     _onToggleHotkey() {
         let next = !this._config.weatherEnabled;
+        this._s.weatherEnabled = next;
         if (this._settings) {
             this._settings.setValue('weather-enabled', next);
-        } else {
-            this._s.weatherEnabled = next;
-            this._onSettingsChanged();
         }
+        // Cinnamon's ExtensionSettings.setValue() updates the UI/file but skips local bind callbacks
+        this._onSettingsChanged();
         this._log('Toggle hotkey -> weatherEnabled=' + next);
     }
 
@@ -307,14 +307,13 @@ class SnowyController {
             nextEnabled = false;
         }
 
+        this._s.weatherMode = nextMode;
+        this._s.weatherEnabled = nextEnabled;
         if (this._settings) {
             this._settings.setValue('weather-mode', nextMode);
             this._settings.setValue('weather-enabled', nextEnabled);
-        } else {
-            this._s.weatherMode = nextMode;
-            this._s.weatherEnabled = nextEnabled;
-            this._onSettingsChanged();
         }
+        this._onSettingsChanged();
         this._log('Cycle hotkey -> enabled=' + nextEnabled + ', mode=' + nextMode);
     }
 
