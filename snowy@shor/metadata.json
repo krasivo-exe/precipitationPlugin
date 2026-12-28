@@ -3,6 +3,7 @@
   "name": "Snowy Desktop Wallpaper",
   "description": "GPU-accelerated 60-180fps crisp parallax snowfall, angled rain with panel splashes, and atmospheric drizzle with drifting mist over your desktop wallpaper, plus native Cinnamon settings, hotkeys, and smart gaming/window auto-pause.",
   "version": "0.5.1",
+  "url": "https://github.com/krasivo-exe/precipitationPlugin",
   "cinnamon-version": [
     "6.2",
     "6.4",
