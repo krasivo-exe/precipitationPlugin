@@ -11,15 +11,19 @@
 #define GL_GLEXT_PROTOTYPES
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #include <X11/Xlib.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <GL/glx.h>
 #include <cairo/cairo.h>
+
+#define MAX_SHADER_BYTES (1024L * 1024L)
 
 typedef GLXContext (*glXCreateContextAttribsARBProc)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
 
@@ -29,21 +33,49 @@ static double now_seconds(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+static uint8_t clamp_u8(float v) {
+    if (!(v > 0.0f)) {
+        return 0;
+    }
+    if (v >= 255.0f) {
+        return 255;
+    }
+    return (uint8_t)(v + 0.5f);
+}
+
 static char *read_entire_file(const char *path) {
+    if (!path || path[0] == '\0') {
+        fprintf(stderr, "Empty shader path\n");
+        return NULL;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
         fprintf(stderr, "Failed to open %s\n", path);
         return NULL;
     }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) {
+
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "Refusing to read non-regular file: %s\n", path);
         fclose(f);
         return NULL;
     }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+    if (st.st_size < 0 || st.st_size > MAX_SHADER_BYTES) {
+        fprintf(stderr, "Shader file size out of bounds (%lld bytes): %s\n",
+                (long long)st.st_size, path);
+        fclose(f);
+        return NULL;
+    }
+
+    size_t sz = (size_t)st.st_size;
+    char *buf = (char *)malloc(sz + 1);
+    if (!buf) {
+        fprintf(stderr, "Out of memory reading %s\n", path);
+        fclose(f);
+        return NULL;
+    }
+    if (sz > 0 && fread(buf, 1, sz, f) != sz) {
+        fprintf(stderr, "Short read on %s\n", path);
         free(buf);
         fclose(f);
         return NULL;
@@ -55,13 +87,17 @@ static char *read_entire_file(const char *path) {
 
 static GLuint compile_shader(GLenum type, const char *src, const char *label) {
     GLuint sh = glCreateShader(type);
+    if (!sh) {
+        fprintf(stderr, "glCreateShader failed (%s)\n", label);
+        return 0;
+    }
     glShaderSource(sh, 1, &src, NULL);
     glCompileShader(sh);
     GLint ok = 0;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[4096];
-        glGetShaderInfoLog(sh, sizeof(log), NULL, log);
+        char log[4096] = {0};
+        glGetShaderInfoLog(sh, (GLsizei)(sizeof(log) - 1), NULL, log);
         fprintf(stderr, "Shader compile error (%s):\n%s\n", label, log);
         glDeleteShader(sh);
         return 0;
@@ -79,25 +115,46 @@ static const char *VERT_SRC_330 =
     "    v_uv = vec2((pos.x + 1.0) * 0.5, 1.0 - (pos.y + 1.0) * 0.5);\n"
     "}\n";
 
-static void write_composited_png(const char *path, int w, int h, const unsigned char *rgba, float groundY) {
+static int write_composited_png(const char *path, int w, int h, const unsigned char *rgba, float groundY) {
+    if (!path || !rgba || w <= 0 || h <= 0) {
+        fprintf(stderr, "Invalid arguments to write_composited_png\n");
+        return 1;
+    }
+
     cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        fprintf(stderr, "Failed creating Cairo image surface (%dx%d)\n", w, h);
+        if (surf) cairo_surface_destroy(surf);
+        return 1;
+    }
+
+    cairo_surface_flush(surf);
     unsigned char *dst = cairo_image_surface_get_data(surf);
     int stride = cairo_image_surface_get_stride(surf);
+    if (!dst || stride < w * 4) {
+        fprintf(stderr, "Invalid Cairo surface buffer/stride (%d)\n", stride);
+        cairo_surface_destroy(surf);
+        return 1;
+    }
+
+    float inv_w = (w > 1) ? (1.0f / (float)(w - 1)) : 0.0f;
+    float inv_h = (h > 1) ? (1.0f / (float)(h - 1)) : 0.0f;
 
     for (int y = 0; y < h; y++) {
         /* OpenGL glReadPixels is bottom-up, while Cogl/screen is top-down */
         int gl_y = h - 1 - y;
-        float ny = (float)y / (float)(h - 1);
+        float ny = (float)y * inv_h;
         const unsigned char *src_row = rgba + (size_t)gl_y * (size_t)w * 4;
-        unsigned char *dst_row = dst + (size_t)y * (size_t)stride;
+        uint32_t *dst_row = (uint32_t *)(void *)(dst + (size_t)y * (size_t)stride);
 
         for (int x = 0; x < w; x++) {
-            float nx = (float)x / (float)(w - 1);
+            float nx = (float)x * inv_w;
 
             /* Nord winter night sky + subtle pine mountain silhouette wallpaper */
-            float bg_r = 18.0f + 22.0f * (1.0f - ny) + 12.0f * expf(-((nx - 0.65f)*(nx - 0.65f) + (ny - 0.25f)*(ny - 0.25f)) * 7.0f);
-            float bg_g = 24.0f + 28.0f * (1.0f - ny) + 18.0f * expf(-((nx - 0.65f)*(nx - 0.65f) + (ny - 0.25f)*(ny - 0.25f)) * 7.0f);
-            float bg_b = 36.0f + 38.0f * (1.0f - ny) + 26.0f * expf(-((nx - 0.65f)*(nx - 0.65f) + (ny - 0.25f)*(ny - 0.25f)) * 7.0f);
+            float glow = expf(-((nx - 0.65f)*(nx - 0.65f) + (ny - 0.25f)*(ny - 0.25f)) * 7.0f);
+            float bg_r = 18.0f + 22.0f * (1.0f - ny) + 12.0f * glow;
+            float bg_g = 24.0f + 28.0f * (1.0f - ny) + 18.0f * glow;
+            float bg_b = 36.0f + 38.0f * (1.0f - ny) + 26.0f * glow;
 
             float ridge1 = 0.72f - 0.14f * sinf(nx * 4.8f + 0.4f) - 0.05f * sinf(nx * 13.0f);
             float ridge2 = 0.83f - 0.08f * sinf(nx * 6.2f + 2.1f) - 0.03f * sinf(nx * 19.0f);
@@ -114,35 +171,31 @@ static void write_composited_png(const char *path, int w, int h, const unsigned 
             }
 
             /* Shader outputs PREMULTIPLIED RGBA, just like Cogl! */
-            float sr = (float)src_row[x * 4 + 0];
-            float sg = (float)src_row[x * 4 + 1];
-            float sb = (float)src_row[x * 4 + 2];
-            float sa = (float)src_row[x * 4 + 3] / 255.0f;
+            size_t si = (size_t)x * 4;
+            float sr = (float)src_row[si + 0];
+            float sg = (float)src_row[si + 1];
+            float sb = (float)src_row[si + 2];
+            float sa = (float)src_row[si + 3] / 255.0f;
 
-            float out_r = sr + bg_r * (1.0f - sa);
-            float out_g = sg + bg_g * (1.0f - sa);
-            float out_b = sb + bg_b * (1.0f - sa);
+            uint32_t out_r = clamp_u8(sr + bg_r * (1.0f - sa));
+            uint32_t out_g = clamp_u8(sg + bg_g * (1.0f - sa));
+            uint32_t out_b = clamp_u8(sb + bg_b * (1.0f - sa));
 
-            if (out_r > 255.0f) out_r = 255.0f;
-            if (out_g > 255.0f) out_g = 255.0f;
-            if (out_b > 255.0f) out_b = 255.0f;
-
-            /* Cairo ARGB32 on little-endian x86_64 is BGRA */
-            dst_row[x * 4 + 0] = (unsigned char)out_b;
-            dst_row[x * 4 + 1] = (unsigned char)out_g;
-            dst_row[x * 4 + 2] = (unsigned char)out_r;
-            dst_row[x * 4 + 3] = 255;
+            /* Portable native-endian CAIRO_FORMAT_ARGB32 packing */
+            dst_row[x] = (0xFFu << 24) | (out_r << 16) | (out_g << 8) | out_b;
         }
     }
 
     cairo_surface_mark_dirty(surf);
     cairo_status_t st = cairo_surface_write_to_png(surf, path);
+    cairo_surface_destroy(surf);
+
     if (st != CAIRO_STATUS_SUCCESS) {
         fprintf(stderr, "Failed writing PNG %s: %s\n", path, cairo_status_to_string(st));
-    } else {
-        printf("[SAVED] %s (%dx%d)\n", path, w, h);
+        return 1;
     }
-    cairo_surface_destroy(surf);
+    printf("[SAVED] %s (%dx%d)\n", path, w, h);
+    return 0;
 }
 
 static int run_resolution_bench(
@@ -154,7 +207,20 @@ static int run_resolution_bench(
     int frames,
     const char *png_out
 ) {
-    GLuint fbo = 0, tex = 0;
+    int rc = 1;
+    GLuint fbo = 0;
+    GLuint tex = 0;
+    unsigned char *pixels = NULL;
+
+    if (w <= 0 || h <= 0 || frames <= 0) {
+        fprintf(stderr, "Invalid benchmark dimensions or frame count (%dx%d, %d)\n", w, h, frames);
+        return 1;
+    }
+    if ((size_t)w > SIZE_MAX / 4 / (size_t)h) {
+        fprintf(stderr, "Framebuffer allocation overflow (%dx%d)\n", w, h);
+        return 1;
+    }
+
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 
@@ -167,7 +233,7 @@ static int run_resolution_bench(
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         fprintf(stderr, "FBO incomplete for %dx%d\n", w, h);
-        return 1;
+        goto cleanup;
     }
 
     glViewport(0, 0, w, h);
@@ -191,7 +257,7 @@ static int run_resolution_bench(
 
     /* Warmup frames */
     for (int i = 0; i < 15; i++) {
-        float t = 12.0f + i * (1.0f / 180.0f);
+        float t = 12.0f + (float)i * (1.0f / 180.0f);
         glUniform1f(loc_time, t);
         glUniform1f(loc_wind_off, t * 0.22f);
         glUniform1f(loc_wind_tilt, 0.35f);
@@ -204,7 +270,7 @@ static int run_resolution_bench(
     /* Timed GPU benchmark */
     double t0 = now_seconds();
     for (int i = 0; i < frames; i++) {
-        float t = 18.5f + i * (1.0f / 180.0f);
+        float t = 18.5f + (float)i * (1.0f / 180.0f);
         glUniform1f(loc_time, t);
         glUniform1f(loc_wind_off, t * 0.22f);
         glUniform1f(loc_wind_tilt, 0.35f);
@@ -214,6 +280,9 @@ static int run_resolution_bench(
     }
     glFinish();
     double elapsed = now_seconds() - t0;
+    if (elapsed <= 0.0) {
+        elapsed = 1e-9;
+    }
     double ms_per_frame = (elapsed * 1000.0) / (double)frames;
     double max_fps = (double)frames / elapsed;
 
@@ -221,13 +290,19 @@ static int run_resolution_bench(
            w, h, frames, ms_per_frame, max_fps);
 
     /* Verify non-empty alpha coverage and valid premultiplied invariant */
-    unsigned char *pixels = (unsigned char *)malloc((size_t)w * (size_t)h * 4);
+    size_t total_px = (size_t)w * (size_t)h;
+    pixels = (unsigned char *)malloc(total_px * 4);
+    if (!pixels) {
+        fprintf(stderr, "Out of memory allocating readback buffer (%zu bytes)\n", total_px * 4);
+        goto cleanup;
+    }
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 
     long long nonzero_alpha = 0;
     long long premul_violations = 0;
     double alpha_sum = 0.0;
-    size_t total_px = (size_t)w * (size_t)h;
     for (size_t i = 0; i < total_px; i++) {
         unsigned char r = pixels[i * 4 + 0];
         unsigned char g = pixels[i * 4 + 1];
@@ -246,21 +321,25 @@ static int run_resolution_bench(
 
     if (premul_violations > 0) {
         fprintf(stderr, "ERROR: Premultiplied alpha invariant violated!\n");
-        free(pixels);
-        return 1;
+        goto cleanup;
     }
     if (coverage_pct < 0.5 || coverage_pct > 55.0) {
         fprintf(stderr, "WARNING: Unexpected snow coverage %.2f%%\n", coverage_pct);
     }
 
     if (png_out) {
-        write_composited_png(png_out, w, h, pixels, groundY);
+        if (write_composited_png(png_out, w, h, pixels, groundY) != 0) {
+            goto cleanup;
+        }
     }
 
+    rc = 0;
+
+cleanup:
     free(pixels);
-    glDeleteTextures(1, &tex);
-    glDeleteFramebuffers(1, &fbo);
-    return 0;
+    if (tex) glDeleteTextures(1, &tex);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    return rc;
 }
 
 int main(int argc, char **argv) {
@@ -268,10 +347,19 @@ int main(int argc, char **argv) {
     const char *png_1440 = (argc > 2) ? argv[2] : "test/out/preview_1440p.png";
     const char *png_1080 = (argc > 3) ? argv[3] : "test/out/preview_1080p.png";
 
-    Display *dpy = XOpenDisplay(NULL);
+    int rc = 1;
+    Display *dpy = NULL;
+    GLXFBConfig *fbc = NULL;
+    GLXPbuffer pbuf = None;
+    GLXContext ctx = NULL;
+    int ctx_current = 0;
+    char *frag_src = NULL;
+    GLuint vs = 0, fs = 0, prog = 0, vao = 0;
+
+    dpy = XOpenDisplay(NULL);
     if (!dpy) {
         fprintf(stderr, "Could not open X11 display\n");
-        return 1;
+        goto cleanup;
     }
 
     int fb_attribs[] = {
@@ -285,19 +373,22 @@ int main(int argc, char **argv) {
     };
 
     int nfb = 0;
-    GLXFBConfig *fbc = glXChooseFBConfig(dpy, DefaultScreen(dpy), fb_attribs, &nfb);
+    fbc = glXChooseFBConfig(dpy, DefaultScreen(dpy), fb_attribs, &nfb);
     if (!fbc || nfb == 0) {
         fprintf(stderr, "glXChooseFBConfig failed\n");
-        return 1;
+        goto cleanup;
     }
 
     int pb_attribs[] = { GLX_PBUFFER_WIDTH, 16, GLX_PBUFFER_HEIGHT, 16, None };
-    GLXPbuffer pbuf = glXCreatePbuffer(dpy, fbc[0], pb_attribs);
+    pbuf = glXCreatePbuffer(dpy, fbc[0], pb_attribs);
+    if (pbuf == None) {
+        fprintf(stderr, "glXCreatePbuffer failed\n");
+        goto cleanup;
+    }
 
     glXCreateContextAttribsARBProc createCtx =
         (glXCreateContextAttribsARBProc)glXGetProcAddressARB((const GLubyte *)"glXCreateContextAttribsARB");
 
-    GLXContext ctx = NULL;
     if (createCtx) {
         int ctx_attribs[] = {
             GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
@@ -312,61 +403,76 @@ int main(int argc, char **argv) {
     }
     if (!ctx) {
         fprintf(stderr, "Failed to create GLX context\n");
-        return 1;
+        goto cleanup;
     }
 
     if (!glXMakeCurrent(dpy, pbuf, ctx)) {
         fprintf(stderr, "glXMakeCurrent failed\n");
-        return 1;
+        goto cleanup;
     }
+    ctx_current = 1;
 
-    printf("[GPU] Renderer: %s\n", (const char *)glGetString(GL_RENDERER));
-    printf("[GPU] Vendor:   %s\n", (const char *)glGetString(GL_VENDOR));
-    printf("[GPU] OpenGL:   %s\n", (const char *)glGetString(GL_VERSION));
+    const char *gl_renderer = (const char *)glGetString(GL_RENDERER);
+    const char *gl_vendor = (const char *)glGetString(GL_VENDOR);
+    const char *gl_version = (const char *)glGetString(GL_VERSION);
+    printf("[GPU] Renderer: %s\n", gl_renderer ? gl_renderer : "(unknown)");
+    printf("[GPU] Vendor:   %s\n", gl_vendor ? gl_vendor : "(unknown)");
+    printf("[GPU] OpenGL:   %s\n", gl_version ? gl_version : "(unknown)");
 
-    char *frag_src = read_entire_file(frag_path);
+    frag_src = read_entire_file(frag_path);
     if (!frag_src) {
-        return 1;
+        goto cleanup;
     }
 
-    GLuint vs = compile_shader(GL_VERTEX_SHADER, VERT_SRC_330, "vertex");
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, frag_src, "snowy_fragment");
+    vs = compile_shader(GL_VERTEX_SHADER, VERT_SRC_330, "vertex");
+    fs = compile_shader(GL_FRAGMENT_SHADER, frag_src, "snowy_fragment");
     free(frag_src);
+    frag_src = NULL;
     if (!vs || !fs) {
-        return 1;
+        goto cleanup;
     }
 
-    GLuint prog = glCreateProgram();
+    prog = glCreateProgram();
+    if (!prog) {
+        fprintf(stderr, "glCreateProgram failed\n");
+        goto cleanup;
+    }
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
     glLinkProgram(prog);
     GLint linked = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &linked);
     if (!linked) {
-        char log[4096];
-        glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+        char log[4096] = {0};
+        glGetProgramInfoLog(prog, (GLsizei)(sizeof(log) - 1), NULL, log);
         fprintf(stderr, "Program link error:\n%s\n", log);
-        return 1;
+        goto cleanup;
     }
-    glDeleteShader(vs);
-    glDeleteShader(fs);
+    glDeleteShader(vs); vs = 0;
+    glDeleteShader(fs); fs = 0;
 
-    GLuint vao = 0;
     glGenVertexArrays(1, &vao);
 
-    int rc = 0;
     /* Primary monitor: 2560x1440 with 40px Cinnamon bottom panel (groundY = 1400/1440 = 0.9722) */
-    rc |= run_resolution_bench(prog, vao, 2560, 1440, 1400.0f / 1440.0f, 300, png_1440);
+    int rc1440 = run_resolution_bench(prog, vao, 2560, 1440, 1400.0f / 1440.0f, 300, png_1440);
     /* Secondary monitor: 1920x1080 with no bottom panel (groundY = 1.0) */
-    rc |= run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 300, png_1080);
+    int rc1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 300, png_1080);
 
-    glDeleteVertexArrays(1, &vao);
-    glDeleteProgram(prog);
-    glXMakeCurrent(dpy, None, NULL);
-    glXDestroyContext(dpy, ctx);
-    glXDestroyPbuffer(dpy, pbuf);
-    XFree(fbc);
-    XCloseDisplay(dpy);
+    rc = (rc1440 == 0 && rc1080 == 0) ? 0 : 1;
+
+cleanup:
+    free(frag_src);
+    if (ctx_current) {
+        if (vao) glDeleteVertexArrays(1, &vao);
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        if (prog) glDeleteProgram(prog);
+        glXMakeCurrent(dpy, None, NULL);
+    }
+    if (ctx && dpy) glXDestroyContext(dpy, ctx);
+    if (pbuf != None && dpy) glXDestroyPbuffer(dpy, pbuf);
+    if (fbc) XFree(fbc);
+    if (dpy) XCloseDisplay(dpy);
 
     return rc;
 }

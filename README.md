@@ -2,16 +2,16 @@
 
 A GPU-accelerated native **Linux Mint Cinnamon** extension that renders silky-smooth **60–180+ FPS** parallax snowfall directly above your desktop wallpaper (and cleanly behind desktop icons & windows).
 
-## Features (Phase 1)
+## Features (v0.2.0)
 
-- **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader (with `Clutter.ShaderEffect` fallback) inside Muffin's OpenGL/Cogl compositor — works across NVIDIA, AMD, and Intel GPUs on any architecture.
+- **100% GPU-Accelerated & Architecture-Agnostic**: Uses Cinnamon 6.2+'s leak-free `Cinnamon.GLSLEffect` fragment shader inside Muffin's OpenGL/Cogl compositor — strictly GLSL 1.20 / GLSL ES 1.00 compliant across NVIDIA, AMD, and Intel GPUs on any architecture.
 - **6-Layer Parallax Snowfall**: Distant cool-tinted atmospheric flakes, crisp mid-field snow with individual horizontal flutter, and soft out-of-focus foreground bokeh flakes.
-- **Multi-Monitor & Native Refresh Rate**: One dedicated overlay per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), synced directly to Muffin's compositor frame clock via `Clutter.Timeline` with optional `fpsLimit` capping and DPI-normalized flake sizing.
-- **Continuous Organic Wind & Gusts**: Multi-octave wind velocity integrated smoothly into horizontal drift so gusts never jump or stutter, wrapped cleanly at 1024s with zero float32 precision loss even at 180Hz over weeks of uptime.
+- **Per-Monitor Native Refresh Rate**: Dedicated overlay & independent `Clutter.Timeline` per monitor (e.g. `2560x1440 @ 180Hz` + `1920x1080 @ 60Hz`), with zero-churn uniform buffers, optional `fpsLimit` capping, and DPI-normalized flake sizing.
+- **Continuous Organic Wind & Gusts**: Multi-octave wind velocity integrated smoothly into horizontal drift, mathematically wrapped at 1024s across vertical fall, horizontal wind, and sway oscillators with zero seam or float32 drift even over weeks of uptime.
 - **Subtle Interactivity**:
-  - Gentle cursor wake/breeze that softly parts and swirls nearby flakes.
+  - Rigid-body cursor wake/breeze that softly parts nearby flakes without distorting their shape.
   - Delicate organic snowbank accumulation resting right along each monitor's bottom work-area edge (automatically sitting above Cinnamon's bottom panel).
-- **Smart Gaming & Power Auto-Pause**: Automatically pauses per monitor when covered by a maximized/near-fullscreen window, and pauses all monitors (0% CPU, 0% GPU, 0 compositor redraws) whenever a fullscreen app or game is active.
+- **Smart Gaming, Occlusion & Lock-Screen Auto-Pause**: Automatically pauses per monitor when covered by a maximized/near-fullscreen window, pauses all monitors (0% CPU, 0% GPU) during fullscreen apps/games (including unredirected fullscreen via `get_monitor_in_fullscreen`), and pauses while locked via `org.cinnamon.ScreenSaver`.
 
 ## Installation (Host Terminal)
 
@@ -50,4 +50,5 @@ Run the full validation suite (GLSL validation, physics/occlusion unit tests, re
 ```bash
 python3 test/validate_shader.py
 python3 test/test_physics.py
+cjs test/test_js_runtime.js   # run on host Linux Mint to execute JS unit tests directly
 ```

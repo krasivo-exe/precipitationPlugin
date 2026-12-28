@@ -1,86 +1,129 @@
 #!/usr/bin/env python3
 """
-Unit tests for Snowy Desktop Wallpaper's simulation, wind continuity,
-cursor wake decay, FPS frame pacing, and per-monitor/fullscreen auto-pause logic.
-
-Also verifies exact parity with snowy@shor/physics.js constants and shader periodic wrap math.
+Verification suite for Snowy Desktop Wallpaper's shader periodic wrap math,
+2x2 zero-clipping bounds, occlusion logic, and direct JS execution of
+snowy@shor/config.js + snowy@shor/physics.js when cjs/gjs/node is available.
 """
 
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PHYSICS_JS = os.path.join(REPO_ROOT, "snowy@shor", "physics.js")
 SHADER_JS = os.path.join(REPO_ROOT, "snowy@shor", "shader.js")
+JS_TEST = os.path.join(REPO_ROOT, "test", "test_js_runtime.js")
 
 
-def test_periodic_wrap_mathematics():
-    """Verify every shader layer speed wraps seamlessly at PERIOD_SECONDS = 1024s & cell mod 256."""
+def require(cond: bool, msg: str) -> None:
+    if not cond:
+        raise RuntimeError(msg)
+
+
+def test_periodic_wrap_and_clipping_math() -> None:
+    """Verify exact 1024s seamless wrap for fallSpeed, windCellSpeed, swayX, swayY, and 2x2 reach."""
     with open(PHYSICS_JS, "r", encoding="utf-8") as f:
         phys = f.read()
     with open(SHADER_JS, "r", encoding="utf-8") as f:
         shdr = f.read()
 
     m_period = re.search(r"var\s+PERIOD_SECONDS\s*=\s*([0-9.]+);", phys)
-    assert m_period, "PERIOD_SECONDS missing in physics.js"
+    require(m_period is not None, "PERIOD_SECONDS missing in physics.js")
     period = float(m_period.group(1))
-    assert period == 1024.0
+    require(period == 1024.0, f"Expected PERIOD_SECONDS == 1024.0, got {period}")
 
-    # Check hash wraps mod 256.0
-    assert "mod(p, 256.0)" in shdr, "snowy_hash32 must wrap mod 256.0"
+    require("mod(p, 256.0)" in shdr, "snowy_hash32 must wrap mod 256.0")
+    require("2.0 * floor(" in shdr, "sway freqMul must be forced even so swayY wraps seamlessly at 1024s")
+    require("1.0 - smoothstep(softness, 1.0, t)" in shdr, "outer smoothstep must use ascending edges")
 
-    # Extract all snowy_layer calls: (..., scale, fallSpeed, windFactor, ...)
+    # Extract all snowy_layer calls: (..., layerIdx, scale, fallSpeed, windCellSpeed, baseRadius * sizeMul, ...)
     calls = re.findall(
         r"snowy_layer\([^,]+,[^,]+,[^,]+,[^,]+,\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+)",
         shdr,
     )
-    assert len(calls) == 6, f"Expected 6 parallax layers, found {len(calls)}"
+    require(len(calls) == 6, f"Expected 6 parallax layers, found {len(calls)}")
 
+    prev_world_wind = 0.0
     for idx_s, scale_s, speed_s, wind_s, rad_s in calls:
+        scale = float(scale_s)
         fall_speed = float(speed_s)
-        wind_factor = float(wind_s)
+        wind_cell_speed = float(wind_s)
         base_rad = float(rad_s)
-        # Verify fallSpeed * 1024 is an exact multiple of 256 (zero wrap seam!)
-        cycles = (fall_speed * period) / 256.0
-        assert abs(cycles - round(cycles)) < 1e-9, (
-            f"Layer {idx_s} fallSpeed={fall_speed} does not wrap seamlessly at {period}s!"
-        )
-        # Verify windFactor is a clean multiple of 0.25
-        w_q = wind_factor * 4.0
-        assert abs(w_q - round(w_q)) < 1e-9, (
-            f"Layer {idx_s} windFactor={wind_factor} should be a multiple of 0.25"
-        )
-        # Verify shifted 2x2 zero-clipping invariant:
-        # max jitter (0.21) + max sway (0.18) + max radius (base_rad * 1.2 * 1.8) < 1.0
-        # Wait: at default sizeMul=1.0, max offset + radius:
-        max_reach = 0.21 + 0.18 + base_rad * 1.20
-        assert max_reach < 0.70, (
-            f"Layer {idx_s} reach {max_reach:.3f} risks clipping in shifted 2x2 neighborhood"
+
+        # Verify fallSpeed * 1024 is an exact multiple of 256
+        fall_cycles = (fall_speed * period) / 256.0
+        require(
+            abs(fall_cycles - round(fall_cycles)) < 1e-9,
+            f"Layer {idx_s} fallSpeed={fall_speed} does not wrap seamlessly at {period}s",
         )
 
-    # Verify swayOmega * period == 2 * PI
+        # Verify windCellSpeed * 1024 is ALSO an exact multiple of 256 (zero horizontal seam!)
+        wind_cycles = (wind_cell_speed * period) / 256.0
+        require(
+            abs(wind_cycles - round(wind_cycles)) < 1e-9,
+            f"Layer {idx_s} windCellSpeed={wind_cell_speed} does not wrap seamlessly at {period}s",
+        )
+
+        # Verify monotonic parallax speed increase in screen space from far -> near
+        world_wind = wind_cell_speed / scale
+        require(
+            world_wind > prev_world_wind,
+            f"Layer {idx_s} world wind speed ({world_wind:.4f}) should exceed previous layer ({prev_world_wind:.4f})",
+        )
+        prev_world_wind = world_wind
+
+        # Exact worst-case shifted 2x2 reach including max jitter(0.20) + max sway(0.16)
+        # + max cursor push(0.18) + max flake radius at max sizeMul=1.8 (base_rad * 1.8 * 1.18)
+        worst_reach = 0.20 + 0.16 + 0.18 + (base_rad * 1.8 * 1.18)
+        require(
+            worst_reach < 0.95,
+            f"Layer {idx_s} worst-case 2x2 reach {worst_reach:.3f} risks clipping (must be < 1.0)",
+        )
+
     m_omega = re.search(r"float\s+swayOmega\s*=\s*([0-9.]+);", shdr)
-    assert m_omega, "swayOmega missing in shader.js"
+    require(m_omega is not None, "swayOmega missing in shader.js")
     omega = float(m_omega.group(1))
-    assert abs(omega * period - 2.0 * math.pi) < 1e-6, "swayOmega must equal 2*PI / 1024"
+    require(abs(omega * period - 2.0 * math.pi) < 1e-6, "swayOmega must equal 2*PI / 1024")
 
-    print("[PASS] Periodic wrap math (1024s, mod 256, 6 layers) & 2x2 zero-clipping invariant verified")
+    print("[PASS] 1024s wrap math (fall + wind + even swayY) & worst-case 2x2 clipping invariant verified")
 
 
-def test_occlusion_logic_matrix():
-    """Verify per-monitor & fullscreen auto-pause behavior matching physics.js algorithm."""
+def run_js_runtime_tests_if_available() -> None:
+    """Execute snowy@shor/config.js and physics.js directly whenever cjs/gjs/node is installed."""
+    for runtime in ("cjs", "gjs", "node"):
+        exe = shutil.which(runtime)
+        if exe:
+            res = subprocess.run([exe, JS_TEST], capture_output=True, text=True, timeout=30)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Direct JS runtime test ({runtime}) failed:\n{res.stdout}\n{res.stderr}"
+                )
+            print(res.stdout.strip())
+            print(f"[PASS] Direct JS execution of config.js & physics.js via {runtime}")
+            return
+    print("[INFO] No cjs/gjs/node runtime in sandbox PATH — run `cjs test/test_js_runtime.js` on host to execute JS unit tests directly.")
+
+
+def test_occlusion_and_pacing_reference() -> None:
+    """Cross-check reference occlusion matrix and dt-independent wind integration."""
     monitors = [
         {"index": 0, "x": 0, "y": 0, "width": 2560, "height": 1440,
-         "workArea": {"x": 0, "y": 0, "width": 2560, "height": 1400}},
+         "workArea": {"x": 0, "y": 0, "width": 2560, "height": 1400}, "inFullscreen": False},
         {"index": 1, "x": 2560, "y": 180, "width": 1920, "height": 1080,
-         "workArea": {"x": 2560, "y": 180, "width": 1920, "height": 1080}},
+         "workArea": {"x": 2560, "y": 180, "width": 1920, "height": 1080}, "inFullscreen": False},
     ]
 
-    def compute(windows, pause_all_fs=True, pause_max=True, thresh=0.95):
-        paused = {m["index"]: False for m in monitors}
+    def compute(mons, windows, pause_all_fs=True, pause_max=True, thresh=0.95):
+        paused = {}
         any_fs = False
+        for m in mons:
+            is_fs = bool(m.get("inFullscreen", False))
+            paused[m["index"]] = is_fs
+            if is_fs:
+                any_fs = True
         for w in windows:
             if not w["isVisible"] or w["isDesktopOrDock"]:
                 continue
@@ -95,7 +138,7 @@ def test_occlusion_logic_matrix():
                 continue
             r = w.get("rect")
             if r:
-                for m in monitors:
+                for m in mons:
                     if paused[m["index"]]:
                         continue
                     wa = m["workArea"]
@@ -108,78 +151,35 @@ def test_occlusion_logic_matrix():
                         if cov >= thresh:
                             paused[m["index"]] = True
         if any_fs and pause_all_fs:
-            for m in monitors:
+            for m in mons:
                 paused[m["index"]] = True
         return paused, any(not v for v in paused.values())
 
-    # Case 1: Only nemo-desktop & panel docks -> both monitors active
-    p, active = compute([
-        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": True},
-        {"monitorIndex": 1, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": True},
-    ])
-    assert p == {0: False, 1: False} and active is True
+    # Unredirected fullscreen game detected via monitor.inFullscreen even with no MetaWindow flagged
+    mons_fs = [dict(monitors[0], inFullscreen=True), dict(monitors[1])]
+    p, active = compute(mons_fs, [])
+    require(p == {0: True, 1: True} and active is False, "Authoritative inFullscreen must pause all monitors")
 
-    # Case 2: Maximized browser on monitor 0 -> monitor 0 paused, monitor 1 keeps snowing!
-    p, active = compute([
+    # Maximized window on monitor 0 pauses only monitor 0
+    p, active = compute(monitors, [
         {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": True, "isVisible": True, "isDesktopOrDock": False},
     ])
-    assert p == {0: True, 1: False} and active is True
+    require(p == {0: True, 1: False} and active is True, "Maximized monitor 0 should leave monitor 1 active")
 
-    # Case 3: Fullscreen game on monitor 0 -> BOTH monitors paused (0 GPU overhead for gaming!)
-    p, active = compute([
-        {"monitorIndex": 0, "isFullscreen": True, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False},
-    ])
-    assert p == {0: True, 1: True} and active is False
-
-    # Case 4: Borderless window covering 97% of monitor 1 -> monitor 1 paused, monitor 0 active
-    p, active = compute([
-        {"monitorIndex": 1, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
-         "rect": {"x": 2560, "y": 180, "width": 1900, "height": 1060}},
-    ])
-    assert p == {0: False, 1: True} and active is True
-
-    # Case 5: Small floating terminal on monitor 0 -> both active
-    p, active = compute([
-        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
-         "rect": {"x": 100, "y": 100, "width": 900, "height": 600}},
-    ])
-    assert p == {0: False, 1: False} and active is True
-
-    print("[PASS] Multi-monitor & fullscreen gaming auto-pause occlusion matrix verified")
-
-
-def test_frame_pacing_and_wind_continuity():
-    """Verify FPS pacing tolerance and continuous dt-independent wind integration."""
-    def should_render(now_us, last_us, fps_limit):
-        if not fps_limit or fps_limit <= 0 or last_us <= 0:
-            return True
-        return (now_us - last_us) >= (1_000_000.0 / fps_limit - 500.0)
-
-    # Native vsync (fps_limit=0) always renders on every 180Hz tick (5555us)
-    assert should_render(5555, 0, 0) is True
-    assert should_render(11111, 5555, 0) is True
-
-    # 60fps cap on a 180Hz clock renders every 3rd tick (~16666us)
-    rendered = 0
-    last = 0
-    for frame in range(180):
-        now = int((frame + 1) * (1_000_000.0 / 180.0))
-        if should_render(now, last, 60):
-            rendered += 1
-            last = now
-    assert 59 <= rendered <= 61, f"Expected ~60fps when capped on 180Hz clock, got {rendered}"
-
-    # Verify dt-independence: 180Hz vs 60Hz produce nearly identical time & windOffset after 10s
+    # Verify dt-independent wrapped-phase wind integration (60Hz vs 180Hz)
+    two_pi = 2.0 * math.pi
     def run_sim(hz, seconds):
         dt = 1.0 / hz
         t = 0.0
         wind_off = 0.0
         wind_v = 0.14
-        gust_t = 0.0
+        p1, p2, p3 = 0.0, 1.3, two_pi - 0.8
         for _ in range(int(hz * seconds)):
             t = (t + dt) % 1024.0
-            gust_t += dt
-            gw = (math.sin(gust_t * 0.19) + math.sin(gust_t * 0.47 + 1.3) * 0.55 + math.sin(gust_t * 0.083 - 0.8) * 0.75) / 2.3
+            p1 = (p1 + dt * 0.19) % two_pi
+            p2 = (p2 + dt * 0.47) % two_pi
+            p3 = (p3 + dt * 0.083) % two_pi
+            gw = (math.sin(p1) + math.sin(p2) * 0.55 + math.sin(p3) * 0.75) / 2.3
             target = 0.14 + 0.24 * gw
             wind_v += (target - wind_v) * (1.0 - math.exp(-dt * 1.6))
             wind_off = (wind_off + wind_v * dt) % 1024.0
@@ -187,14 +187,18 @@ def test_frame_pacing_and_wind_continuity():
 
     t60, w60 = run_sim(60, 10.0)
     t180, w180 = run_sim(180, 10.0)
-    assert abs(t60 - t180) < 1e-6
-    assert abs(w60 - w180) < 0.01, f"Wind drift diverged between 60Hz ({w60}) and 180Hz ({w180})"
+    require(abs(t60 - t180) < 1e-6, "Time diverged between 60Hz and 180Hz")
+    require(abs(w60 - w180) < 0.01, f"Wind diverged between 60Hz ({w60}) and 180Hz ({w180})")
 
-    print("[PASS] Frame pacing (180Hz native & 60fps cap) and dt-independent wind continuity verified")
+    print("[PASS] Reference occlusion matrix (including authoritative inFullscreen) & wrapped-phase wind verified")
 
 
 if __name__ == "__main__":
-    test_periodic_wrap_mathematics()
-    test_occlusion_logic_matrix()
-    test_frame_pacing_and_wind_continuity()
-    print("All physics/math/occlusion tests passed!")
+    try:
+        test_periodic_wrap_and_clipping_math()
+        test_occlusion_and_pacing_reference()
+        run_js_runtime_tests_if_available()
+        print("All physics/math/occlusion tests passed!")
+    except Exception as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        sys.exit(1)

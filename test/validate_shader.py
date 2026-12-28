@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
 Extracts SHADER_DECLARATIONS and SHADER_BODY verbatim from snowy@shor/shader.js,
-writes Cogl-compatible GLSL 1.20 fragment shader for glslangValidator and our
-OpenGL GPU harness, and performs static checks on metadata.json and JS files.
+validates metadata.json, CJS module exports, GLSL smoothstep edge ordering,
+and compiles the shader across GLSL 1.20 (Cogl desktop), GLSL ES 1.00 (Cogl GLES),
+and GLSL 3.30 Core via glslangValidator.
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -16,27 +18,64 @@ EXT_DIR = os.path.join(REPO_ROOT, "snowy@shor")
 OUT_DIR = os.path.join(REPO_ROOT, "test", "out")
 
 
+def require(cond: bool, msg: str) -> None:
+    if not cond:
+        raise RuntimeError(msg)
+
+
 def extract_js_string_array(js_text: str, var_name: str) -> str:
     pattern = rf"var\s+{re.escape(var_name)}\s*=\s*\[(.*?)\]\.join\('\\n'\);"
     match = re.search(pattern, js_text, re.DOTALL)
-    if not match:
-        raise RuntimeError(f"Could not find {var_name} array in shader.js")
+    require(match is not None, f"Could not find {var_name} array in shader.js")
     body = match.group(1)
     lines = []
+    # Quote-aware regex so apostrophes inside trailing JS comments are not swallowed
+    line_re = re.compile(r"^'((?:[^'\\]|\\.)*)'\s*,?(?:\s*//.*)?$")
     for raw_line in body.splitlines():
         raw_line = raw_line.strip()
         if not raw_line:
             continue
-        m = re.match(r"^'(.*)'\s*,?(?:\s*//.*)?$", raw_line)
-        if not m:
-            raise RuntimeError(f"Unexpected shader line format: {raw_line}")
+        m = line_re.match(raw_line)
+        require(m is not None, f"Unexpected shader line format: {raw_line}")
         lines.append(m.group(1).replace("\\'", "'").replace("\\\\", "\\"))
     return "\n".join(lines)
+
+
+def check_smoothstep_edges(glsl_src: str) -> None:
+    """Catch GLSL spec UB: smoothstep(edge0, edge1, x) where numeric edge0 >= edge1."""
+    pat = re.compile(r"smoothstep\(\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*,\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*,")
+    for m in pat.finditer(glsl_src):
+        e0 = float(m.group(1))
+        e1 = float(m.group(2))
+        require(e0 < e1, f"GLSL UB: smoothstep({e0}, {e1}, ...) has edge0 >= edge1")
+
+    # Also catch smoothstep(1.0, <ident>, ...) pattern specifically
+    inv_pat = re.compile(r"smoothstep\(\s*1\.0\s*,\s*[a-zA-Z_]")
+    require(inv_pat.search(glsl_src) is None, "GLSL UB: smoothstep(1.0, var, ...) likely has edge0 >= edge1")
+    print("[PASS] GLSL smoothstep edge-order spec check passed")
 
 
 def build_cogl_glsl120_shader(decls: str, body: str) -> str:
     return (
         "#version 120\n"
+        "varying vec2 v_uv;\n"
+        "vec4 cogl_color_out;\n"
+        "vec4 cogl_tex_coord_in[1];\n"
+        "\n"
+        f"{decls}\n"
+        "\n"
+        "void main() {\n"
+        "    cogl_tex_coord_in[0] = vec4(v_uv, 0.0, 1.0);\n"
+        f"    {body}\n"
+        "    gl_FragColor = cogl_color_out;\n"
+        "}\n"
+    )
+
+
+def build_cogl_gles100_shader(decls: str, body: str) -> str:
+    return (
+        "#version 100\n"
+        "precision highp float;\n"
         "varying vec2 v_uv;\n"
         "vec4 cogl_color_out;\n"
         "vec4 cogl_tex_coord_in[1];\n"
@@ -73,17 +112,18 @@ def validate_metadata() -> None:
     meta_path = os.path.join(EXT_DIR, "metadata.json")
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
-    for req in ("uuid", "name", "description", "cinnamon-version"):
-        assert req in meta, f"metadata.json missing required key: {req}"
-    assert meta["uuid"] == "snowy@shor", f"Unexpected uuid: {meta['uuid']}"
-    assert "6.6" in meta["cinnamon-version"], "metadata.json must include Cinnamon 6.6"
-    print("[PASS] metadata.json valid (UUID snowy@shor, supports Cinnamon 6.0-6.6)")
+    for req in ("uuid", "name", "description", "version", "cinnamon-version"):
+        require(req in meta, f"metadata.json missing required key: {req}")
+    require(meta["uuid"] == "snowy@shor", f"Unexpected uuid: {meta['uuid']}")
+    versions = meta["cinnamon-version"]
+    require("6.2" in versions and "6.6" in versions, "metadata.json must support Cinnamon 6.2-6.6")
+    require("6.0" not in versions, "metadata.json should require >= 6.2 for leak-free Cinnamon.GLSLEffect")
+    print(f"[PASS] metadata.json valid (UUID snowy@shor, v{meta['version']}, Cinnamon {', '.join(versions)})")
 
 
 def check_cjs_exports() -> None:
-    # Ensure local modules use `var` or `function` (not top-level const/let) for exported symbols
     checks = [
-        ("config.js", ["DEFAULT_CONFIG", "getConfig"]),
+        ("config.js", ["DEFAULT_CONFIG", "parseColorTint", "getConfig"]),
         ("physics.js", ["PERIOD_SECONDS", "SnowSimulation", "computeMonitorOcclusion", "shouldRenderFrame"]),
         ("shader.js", ["SHADER_DECLARATIONS", "SHADER_BODY", "createSnowEffect"]),
         ("extension.js", ["init", "enable", "disable"]),
@@ -94,14 +134,19 @@ def check_cjs_exports() -> None:
             src = f.read()
         for sym in symbols:
             pat = rf"^(?:var|function)\s+{re.escape(sym)}\b"
-            assert re.search(pat, src, re.MULTILINE), (
-                f"{fname}: exported symbol '{sym}' must be declared with `var` or `function` for Cinnamon CJS"
+            require(
+                re.search(pat, src, re.MULTILINE) is not None,
+                f"{fname}: exported symbol '{sym}' must use `var` or `function` for Cinnamon CJS",
             )
-        # Ensure no ESM `import ... from` syntax accidentally snuck in
-        assert not re.search(r"^\s*import\s+.+\s+from\s+", src, re.MULTILINE), (
-            f"{fname}: ESM import syntax is incompatible with Cinnamon CJS"
+        require(
+            re.search(r"^\s*import\s+.+\s+from\s+", src, re.MULTILINE) is None,
+            f"{fname}: ESM import syntax is incompatible with Cinnamon CJS",
         )
-    print("[PASS] Cinnamon CJS module exports & syntax checks passed")
+        require(
+            "imports.searchPath.unshift" not in src,
+            f"{fname}: must not prepend to global imports.searchPath",
+        )
+    print("[PASS] Cinnamon CJS module exports & static safety checks passed")
 
 
 def main() -> int:
@@ -109,27 +154,31 @@ def main() -> int:
     validate_metadata()
     check_cjs_exports()
 
+    validator = shutil.which("glslangValidator")
+    require(validator is not None, "glslangValidator not found in PATH")
+
     shader_js_path = os.path.join(EXT_DIR, "shader.js")
     with open(shader_js_path, "r", encoding="utf-8") as f:
         shader_js = f.read()
 
     decls = extract_js_string_array(shader_js, "SHADER_DECLARATIONS")
     body = extract_js_string_array(shader_js, "SHADER_BODY")
+    check_smoothstep_edges(decls + "\n" + body)
 
-    glsl120_path = os.path.join(OUT_DIR, "snowy_120.frag")
-    glsl330_path = os.path.join(OUT_DIR, "snowy_330.frag")
+    targets = [
+        ("GLSL 1.20 (Cogl Desktop)", os.path.join(OUT_DIR, "snowy_120.frag"), build_cogl_glsl120_shader(decls, body)),
+        ("GLSL ES 1.00 (Cogl GLES)", os.path.join(OUT_DIR, "snowy_es100.frag"), build_cogl_gles100_shader(decls, body)),
+        ("GLSL 3.30 Core",           os.path.join(OUT_DIR, "snowy_330.frag"), build_glsl330_shader(decls, body)),
+    ]
 
-    with open(glsl120_path, "w", encoding="utf-8") as f:
-        f.write(build_cogl_glsl120_shader(decls, body))
-    with open(glsl330_path, "w", encoding="utf-8") as f:
-        f.write(build_glsl330_shader(decls, body))
-
-    # Validate both GLSL 1.20 (Cogl/Clutter target) and GLSL 3.30 Core with glslangValidator
-    for label, path in [("GLSL 1.20 (Cogl)", glsl120_path), ("GLSL 3.30 Core", glsl330_path)]:
+    for label, path, src in targets:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(src)
         res = subprocess.run(
-            ["glslangValidator", path],
+            [validator, path],
             capture_output=True,
             text=True,
+            timeout=30,
         )
         if res.returncode != 0:
             print(f"[FAIL] {label} validation failed:\n{res.stdout}\n{res.stderr}", file=sys.stderr)
@@ -141,4 +190,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        sys.exit(1)

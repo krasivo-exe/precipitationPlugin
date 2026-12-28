@@ -4,20 +4,27 @@
 /**
  * Exact periodic wrap interval in seconds.
  *
- * All shader layer speeds are multiples of 0.25 cells/sec and cell hashes wrap
- * modulo 256, so 1024.0 seconds wraps every layer and sway wave with ZERO visual
- * seam while preserving sub-millisecond float32 precision even at 180+ FPS over
- * weeks of continuous uptime.
+ * All shader layer vertical speeds AND horizontal wind cell speeds are exact
+ * multiples of 0.25 cells/sec, sway frequencies are even multiples of 2*PI/1024,
+ * and cell hashes wrap modulo 256 — so 1024.0 seconds wraps every layer and
+ * oscillator with ZERO visual seam while preserving sub-millisecond float32
+ * precision at 180+ FPS over weeks of continuous uptime.
  */
 var PERIOD_SECONDS = 1024.0;
 var TWO_PI = Math.PI * 2.0;
 
 function wrapPeriod(value, period) {
+    if (!Number.isFinite(value) || !Number.isFinite(period) || period <= 0.0) {
+        return 0.0;
+    }
     var m = value % period;
-    return m < 0 ? m + period : m;
+    return m < 0.0 ? m + period : m;
 }
 
 function clamp(v, lo, hi) {
+    if (!Number.isFinite(v)) {
+        return lo;
+    }
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
@@ -29,9 +36,14 @@ function SnowSimulation(config) {
     this._config = config;
     this.time = 0.0;
     this.windOffset = 0.0;
-    this.windVelocity = config.windBase || 0.0;
+    this.windVelocity = clamp(config.windBase, -3.0, 3.0);
     this.windTilt = 0.0;
-    this._gustClock = 0.0;
+
+    // 3 wrapped gust phases modulo 2*PI (no unbounded clock growth)
+    this._gustPhase1 = 0.0;
+    this._gustPhase2 = 1.3;
+    this._gustPhase3 = TWO_PI - 0.8;
+
     this.accumulation = 0.0;
 
     // Per-monitor smoothed cursor state keyed by monitor index
@@ -59,6 +71,44 @@ SnowSimulation.prototype._getCursorState = function (monitorIndex) {
 };
 
 /**
+ * Reset cursor state for a single monitor (prevents phantom velocity impulse on unpause).
+ */
+SnowSimulation.prototype.resetCursor = function (monitorIndex) {
+    var state = this._cursors[monitorIndex];
+    if (!state) {
+        return;
+    }
+    state.initialized = false;
+    state.active = false;
+    state.x = -10.0;
+    state.y = -10.0;
+    state.smoothX = -10.0;
+    state.smoothY = -10.0;
+    state.vx = 0.0;
+    state.vy = 0.0;
+};
+
+/**
+ * Reset all cursor states and remove entries for disconnected monitors.
+ */
+SnowSimulation.prototype.pruneCursors = function (validIndices) {
+    var validSet = {};
+    if (Array.isArray(validIndices)) {
+        for (var i = 0; i < validIndices.length; i++) {
+            validSet[String(validIndices[i])] = true;
+        }
+    }
+    var keys = Object.keys(this._cursors);
+    for (var j = 0; j < keys.length; j++) {
+        if (!validSet[keys[j]]) {
+            delete this._cursors[keys[j]];
+        } else {
+            this.resetCursor(keys[j]);
+        }
+    }
+};
+
+/**
  * Advance global wind, time, and accumulation by dt seconds.
  * dt is automatically clamped so resuming from pause never causes a jump.
  */
@@ -69,19 +119,25 @@ SnowSimulation.prototype.step = function (rawDt) {
     }
 
     var cfg = this._config;
-    var speed = Math.max(0.05, cfg.speed);
+    var speed = clamp(cfg.speed, 0.05, 4.0);
 
     // Continuous time scaled by speed, wrapped cleanly at PERIOD_SECONDS
     this.time = wrapPeriod(this.time + dt * speed, PERIOD_SECONDS);
 
-    // Smooth multi-octave wind gusts (never reverses abruptly, feels like real winter breeze)
-    this._gustClock += dt;
-    var g1 = Math.sin(this._gustClock * 0.19);
-    var g2 = Math.sin(this._gustClock * 0.47 + 1.3) * 0.55;
-    var g3 = Math.sin(this._gustClock * 0.083 - 0.8) * 0.75;
+    // Smooth multi-octave wind gusts with bounded phase accumulators
+    this._gustPhase1 = wrapPeriod(this._gustPhase1 + dt * 0.19, TWO_PI);
+    this._gustPhase2 = wrapPeriod(this._gustPhase2 + dt * 0.47, TWO_PI);
+    this._gustPhase3 = wrapPeriod(this._gustPhase3 + dt * 0.083, TWO_PI);
+
+    var g1 = Math.sin(this._gustPhase1);
+    var g2 = Math.sin(this._gustPhase2) * 0.55;
+    var g3 = Math.sin(this._gustPhase3) * 0.75;
     var gustWave = (g1 + g2 + g3) / 2.3; // roughly [-1, 1]
 
-    var targetWind = cfg.windBase + cfg.windGustStrength * gustWave;
+    var windBase = clamp(cfg.windBase, -3.0, 3.0);
+    var windGust = clamp(cfg.windGustStrength, 0.0, 3.0);
+    var targetWind = windBase + windGust * gustWave;
+
     // Exponential smoothing toward target wind speed
     var windAlpha = 1.0 - Math.exp(-dt * 1.6);
     this.windVelocity += (targetWind - this.windVelocity) * windAlpha;
@@ -94,7 +150,7 @@ SnowSimulation.prototype.step = function (rawDt) {
 
     // Soft snow accumulation along the bottom work-area edge
     if (cfg.accumulationEnabled && cfg.accumulationMax > 0.0) {
-        var buildSec = Math.max(1.0, cfg.accumulationBuildSeconds || 90.0);
+        var buildSec = clamp(cfg.accumulationBuildSeconds, 1.0, 3600.0);
         var targetAccum = clamp(cfg.accumulationMax, 0.0, 1.0);
         if (this.accumulation < targetAccum) {
             this.accumulation = Math.min(targetAccum, this.accumulation + (targetAccum * dt) / buildSec);
@@ -115,6 +171,8 @@ SnowSimulation.prototype.updateCursor = function (monitorIndex, pointerX, pointe
     var state = this._getCursorState(monitorIndex);
 
     var inside = (
+        Number.isFinite(pointerX) &&
+        Number.isFinite(pointerY) &&
         pointerX >= monitor.x &&
         pointerX < monitor.x + monitor.width &&
         pointerY >= monitor.y &&
@@ -148,7 +206,7 @@ SnowSimulation.prototype.updateCursor = function (monitorIndex, pointerX, pointe
             state.x = nx;
             state.y = ny;
         }
-    } else {
+    } else if (state.active || state.vx !== 0.0 || state.vy !== 0.0) {
         // Decay wake smoothly to zero when cursor leaves this monitor
         var decay = Math.exp(-dt * 5.0);
         state.vx *= decay;
@@ -170,10 +228,10 @@ SnowSimulation.prototype.updateCursor = function (monitorIndex, pointerX, pointe
  * under the configured fpsLimit (0 = native vsync, always true).
  */
 function shouldRenderFrame(nowUs, lastFrameUs, fpsLimit) {
-    if (!fpsLimit || fpsLimit <= 0) {
+    if (!Number.isFinite(fpsLimit) || fpsLimit <= 0) {
         return true;
     }
-    if (lastFrameUs <= 0) {
+    if (!Number.isFinite(lastFrameUs) || lastFrameUs <= 0) {
         return true;
     }
     var minIntervalUs = 1000000.0 / fpsLimit;
@@ -182,10 +240,10 @@ function shouldRenderFrame(nowUs, lastFrameUs, fpsLimit) {
 }
 
 /**
- * Compute per-monitor pause state from a list of monitor descriptors and
- * normalized window descriptors.
+ * Compute per-monitor pause state from monitor descriptors, window descriptors,
+ * and optional authoritative compositor fullscreen monitor flags.
  *
- * monitors: [{ index, x, y, width, height, workArea: { x, y, width, height } }]
+ * monitors: [{ index, x, y, width, height, workArea: { x, y, width, height }, inFullscreen?: bool }]
  * windows:  [{ monitorIndex, isFullscreen, isMaximizedBoth, isVisible, isDesktopOrDock, rect: { x, y, width, height } }]
  * config:   { pauseAllOnFullscreen, pauseMonitorOnMaximized, occlusionCoverageThreshold }
  *
@@ -193,14 +251,21 @@ function shouldRenderFrame(nowUs, lastFrameUs, fpsLimit) {
  */
 function computeMonitorOcclusion(monitors, windows, config) {
     var pausedByMonitor = {};
+    var anyFullscreen = false;
+
     for (var i = 0; i < monitors.length; i++) {
-        pausedByMonitor[monitors[i].index] = false;
+        var isMonFs = !!monitors[i].inFullscreen;
+        pausedByMonitor[monitors[i].index] = isMonFs;
+        if (isMonFs) {
+            anyFullscreen = true;
+        }
     }
 
-    var anyFullscreen = false;
-    var threshold = (config.occlusionCoverageThreshold !== undefined)
-        ? config.occlusionCoverageThreshold
-        : 0.95;
+    var threshold = clamp(
+        (config.occlusionCoverageThreshold !== undefined) ? config.occlusionCoverageThreshold : 0.95,
+        0.5,
+        1.0
+    );
 
     for (var w = 0; w < windows.length; w++) {
         var win = windows[w];

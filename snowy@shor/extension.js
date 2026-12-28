@@ -2,31 +2,47 @@
 'use strict';
 
 const Clutter = imports.gi.Clutter;
+const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Meta = imports.gi.Meta;
 const Main = imports.ui.main;
 const Extension = imports.ui.extension;
 
 const UUID = 'snowy@shor';
+const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
 
 let _controller = null;
 let _metadata = null;
 
+/**
+ * Load sibling extension modules cleanly without polluting Cinnamon's global
+ * imports.searchPath. Supports Cinnamon 6.8+ (Extension.getCurrentExtension),
+ * Cinnamon 6.2-6.6 (imports.extensions[UUID]), and a scoped try/finally fallback.
+ */
 function _loadLocalModules() {
     let modRoot = null;
+
+    // 1. Cinnamon 6.8+ forward-compatible API
     try {
         if (Extension && typeof Extension.getCurrentExtension === 'function') {
             let ext = Extension.getCurrentExtension();
-            if (ext && ext.imports) {
+            if (ext && ext.imports && ext.imports.config) {
                 modRoot = ext.imports;
             }
         }
     } catch (e) {
-        // Fall through to extensionSystem lookup
+        // Ignore and try Cinnamon 6.2-6.6 path
     }
 
-    if (!modRoot && imports.ui.extensionSystem && imports.ui.extensionSystem.extensions) {
-        modRoot = imports.ui.extensionSystem.extensions[UUID];
+    // 2. Cinnamon 6.x per-UUID directory importer
+    if (!modRoot) {
+        try {
+            if (imports.extensions && imports.extensions[UUID] && imports.extensions[UUID].config) {
+                modRoot = imports.extensions[UUID];
+            }
+        } catch (e) {
+            // Fall through to scoped fallback
+        }
     }
 
     if (modRoot && modRoot.config && modRoot.physics && modRoot.shader) {
@@ -37,19 +53,44 @@ function _loadLocalModules() {
         };
     }
 
-    // Fallback via metadata.path on imports.searchPath
-    if (_metadata && _metadata.path) {
+    // 3. Scoped fallback: append at lowest priority and immediately remove in finally
+    if (_metadata && typeof _metadata.path === 'string' && _metadata.path.length > 0) {
+        let added = false;
         if (imports.searchPath.indexOf(_metadata.path) === -1) {
-            imports.searchPath.unshift(_metadata.path);
+            imports.searchPath.push(_metadata.path);
+            added = true;
         }
-        return {
-            Config: imports.config,
-            Physics: imports.physics,
-            Shader: imports.shader
-        };
+        try {
+            return {
+                Config: imports.config,
+                Physics: imports.physics,
+                Shader: imports.shader
+            };
+        } finally {
+            if (added) {
+                let idx = imports.searchPath.indexOf(_metadata.path);
+                if (idx !== -1) {
+                    imports.searchPath.splice(idx, 1);
+                }
+            }
+        }
     }
 
-    throw new Error('[snowy@shor] Unable to locate extension modules');
+    throw new Error('[snowy@shor] Unable to locate extension modules.');
+}
+
+function _isIgnoredWindowType(wType) {
+    return (
+        wType === Meta.WindowType.DESKTOP ||
+        wType === Meta.WindowType.DOCK ||
+        wType === Meta.WindowType.NOTIFICATION ||
+        wType === Meta.WindowType.TOOLTIP ||
+        wType === Meta.WindowType.SPLASHSCREEN ||
+        wType === Meta.WindowType.DROPDOWN_MENU ||
+        wType === Meta.WindowType.POPUP_MENU ||
+        wType === Meta.WindowType.COMBO ||
+        wType === Meta.WindowType.DND
+    );
 }
 
 class SnowyController {
@@ -61,20 +102,28 @@ class SnowyController {
         this._config = this._Config.getConfig();
         this._sim = new this._Physics.SnowSimulation(this._config);
 
-        this._bgGroup = null;
-        this._overlays = [];          // Per-monitor { monitorIndex, monitor, workArea, groundY, actor, effect, paused }
-        this._timeline = null;
-        this._timelineSignalId = 0;
+        // Dedicated sibling container placed immediately above global.background_actor
+        this._container = null;
+        // Per-monitor { monitorIndex, monitor, workArea, groundY, actor, effect, timeline, timelineSigId, paused, lastRenderUs }
+        this._overlays = [];
 
         this._signals = [];           // { obj, id }
         this._windowSignals = new Map();
+        this._screensaverSubId = 0;
 
-        this._lastTickUs = 0;
-        this._lastRenderUs = 0;
+        this._recheckBound = () => this._scheduleOcclusionCheck();
+
+        this._lastSimTickUs = 0;
+        this._lastPointerTickUs = 0;
+        this._pointerX = -10000;
+        this._pointerY = -10000;
+
         this._occlusionIdleId = 0;
         this._resumeTimeoutId = 0;
         this._isEnabled = false;
         this._allPaused = false;
+        this._screenLocked = false;
+        this._consecutiveFrameErrors = 0;
     }
 
     _log(msg) {
@@ -87,19 +136,51 @@ class SnowyController {
         if (this._isEnabled) {
             return;
         }
-        this._isEnabled = true;
 
-        this._bgGroup = Main.layoutManager._backgroundGroup
-            || global.background_actor
-            || global.bottom_window_group;
-        if (!this._bgGroup) {
-            global.logError('[snowy@shor] Could not find Cinnamon background actor group.');
+        let bgActor = global.background_actor || Main.layoutManager._backgroundGroup;
+        if (!bgActor) {
+            global.logError('[snowy@shor] Could not find Cinnamon background actor.');
             return;
         }
 
+        let bgParent = (typeof bgActor.get_parent === 'function') ? bgActor.get_parent() : null;
+        if (!bgParent) {
+            global.logError('[snowy@shor] Cinnamon background actor has no parent container.');
+            return;
+        }
+
+        this._container = new Clutter.Actor({
+            name: 'snowy-wallpaper-container',
+            reactive: false
+        });
+
+        // Insert as a dedicated sibling right above global.background_actor
+        // (stays cleanly above wallpapers and strictly beneath nemo-desktop icons & windows)
+        try {
+            if (typeof bgParent.insert_child_above === 'function') {
+                bgParent.insert_child_above(this._container, bgActor);
+            } else {
+                bgParent.add_child(this._container);
+                if (typeof bgParent.set_child_above_sibling === 'function') {
+                    bgParent.set_child_above_sibling(this._container, bgActor);
+                }
+            }
+        } catch (e) {
+            global.logError('[snowy@shor] Failed to attach overlay container: ' + e);
+            try { this._container.destroy(); } catch (_err) { /* ignore */ }
+            this._container = null;
+            return;
+        }
+
+        this._isEnabled = true;
+        this._allPaused = false;
+        this._screenLocked = false;
+        this._consecutiveFrameErrors = 0;
+        this._lastSimTickUs = GLib.get_monotonic_time();
+
         this._rebuildMonitorOverlays();
         this._connectSignals();
-        this._setupTimeline();
+        this._subscribeScreensaver();
         this._scheduleOcclusionCheck();
 
         global.log('[snowy@shor] Enabled on ' + this._overlays.length + ' monitor(s).');
@@ -112,12 +193,48 @@ class SnowyController {
         this._isEnabled = false;
 
         this._cancelTimers();
-        this._destroyTimeline();
+        this._unsubscribeScreensaver();
         this._disconnectSignals();
         this._destroyOverlays();
 
-        this._bgGroup = null;
+        if (this._container) {
+            try {
+                let p = this._container.get_parent();
+                if (p) {
+                    p.remove_child(this._container);
+                }
+            } catch (e) {
+                global.logError('[snowy@shor] Container detach error: ' + e);
+            }
+            try {
+                this._container.destroy();
+            } catch (e) {
+                global.logError('[snowy@shor] Container destroy error: ' + e);
+            }
+            this._container = null;
+        }
+
         global.log('[snowy@shor] Disabled.');
+    }
+
+    /**
+     * Live-update configuration without restarting Cinnamon (Phase 2 GUI ready).
+     */
+    applyConfig(overrides) {
+        let prevAllMonitors = this._config.enableAllMonitors;
+        this._config = this._Config.getConfig(overrides);
+        this._sim.updateConfig(this._config);
+
+        if (!this._isEnabled) {
+            return;
+        }
+
+        if (prevAllMonitors !== this._config.enableAllMonitors) {
+            this._rebuildMonitorOverlays();
+        } else {
+            this._pushStaticUniformsAll();
+        }
+        this._scheduleOcclusionCheck();
     }
 
     _cancelTimers() {
@@ -131,21 +248,62 @@ class SnowyController {
         }
     }
 
+    _stopOverlayTimeline(ov) {
+        if (!ov || !ov.timeline) {
+            return;
+        }
+        try {
+            if (ov.timelineSigId) {
+                ov.timeline.disconnect(ov.timelineSigId);
+                ov.timelineSigId = 0;
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            ov.timeline.stop();
+        } catch (e) { /* ignore */ }
+        ov.timeline = null;
+    }
+
     _destroyOverlays() {
         for (let i = 0; i < this._overlays.length; i++) {
             let ov = this._overlays[i];
-            try {
-                if (ov.actor && ov.effect) {
-                    ov.actor.remove_effect(ov.effect);
+
+            // 1. Always stop & detach timeline BEFORE destroying the actor it is bound to
+            this._stopOverlayTimeline(ov);
+
+            // 2. Isolate each teardown step so one error cannot leak subsequent GPU/actor resources
+            if (ov.effect) {
+                try { ov.effect.enabled = false; } catch (e) { /* ignore */ }
+            }
+            if (ov.actor && ov.effect) {
+                try { ov.actor.remove_effect(ov.effect); } catch (e) {
+                    global.logError('[snowy@shor] remove_effect error: ' + e);
                 }
-                if (ov.actor && ov.actor.get_parent()) {
-                    ov.actor.get_parent().remove_child(ov.actor);
+            }
+            if (ov.effect) {
+                // Promptly reclaim offscreen FBO VRAM instead of waiting for SpiderMonkey GC
+                try {
+                    if (typeof ov.effect.run_dispose === 'function') {
+                        ov.effect.run_dispose();
+                    }
+                } catch (e) { /* ignore */ }
+                ov.effect = null;
+            }
+            if (ov.actor) {
+                try {
+                    let parent = ov.actor.get_parent();
+                    if (parent) {
+                        parent.remove_child(ov.actor);
+                    }
+                } catch (e) {
+                    global.logError('[snowy@shor] remove_child error: ' + e);
                 }
-                if (ov.actor) {
+                try {
                     ov.actor.destroy();
+                } catch (e) {
+                    global.logError('[snowy@shor] actor.destroy error: ' + e);
                 }
-            } catch (e) {
-                global.logError('[snowy@shor] Cleanup error: ' + e);
+                ov.actor = null;
             }
         }
         this._overlays = [];
@@ -165,14 +323,61 @@ class SnowyController {
         return { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height };
     }
 
+    _pushStaticUniforms(ov) {
+        let cfg = this._config;
+        ov.effect.setStaticUniforms(
+            ov.monitor.width,
+            ov.monitor.height,
+            cfg.density,
+            cfg.flakeSize,
+            cfg.opacity,
+            cfg.cursorInteraction,
+            cfg.colorTint
+        );
+    }
+
+    _pushStaticUniformsAll() {
+        for (let i = 0; i < this._overlays.length; i++) {
+            this._pushStaticUniforms(this._overlays[i]);
+        }
+    }
+
+    _createOverlayTimeline(ov) {
+        let timeline = null;
+        try {
+            timeline = new Clutter.Timeline({
+                duration: 60000,
+                repeat_count: -1,
+                actor: ov.actor
+            });
+        } catch (e) {
+            timeline = new Clutter.Timeline({
+                duration: 60000,
+                repeat_count: -1
+            });
+        }
+
+        ov.timeline = timeline;
+        ov.timelineSigId = timeline.connect('new-frame', () => {
+            this._onOverlayFrame(ov);
+        });
+
+        // Respect current pause/lock state so modesets during fullscreen games never wake a timeline
+        if (!this._allPaused && !this._screenLocked && !ov.paused) {
+            timeline.start();
+        }
+    }
+
     _rebuildMonitorOverlays() {
         this._destroyOverlays();
-        if (!this._bgGroup) {
+        if (!this._container) {
             return;
         }
 
         let monitors = Main.layoutManager.monitors || [];
         let primaryIdx = Main.layoutManager.primaryIndex || 0;
+        let activeIndices = [];
+        let startHidden = this._allPaused || this._screenLocked;
 
         for (let i = 0; i < monitors.length; i++) {
             if (!this._config.enableAllMonitors && i !== primaryIdx) {
@@ -194,143 +399,164 @@ class SnowyController {
                 width: mon.width,
                 height: mon.height,
                 reactive: false,
+                visible: !startHidden,
                 background_color: new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 1 })
             });
 
-            let effect = this._Shader.createSnowEffect();
-            actor.add_effect_with_name('snowy-shader', effect);
-            this._bgGroup.add_child(actor);
-
-            // Ensure overlay sits above wallpaper actors inside _backgroundGroup
-            // (and remains strictly beneath Nemo desktop icons & application windows)
+            let effect = null;
             try {
-                if (typeof this._bgGroup.set_child_above_sibling === 'function') {
-                    this._bgGroup.set_child_above_sibling(actor, null);
-                }
+                effect = this._Shader.createSnowEffect();
             } catch (e) {
-                // Ignore if already top-most in background group
+                global.logError('[snowy@shor] Failed to create GLSL effect: ' + e);
+                actor.destroy();
+                continue;
             }
 
-            this._overlays.push({
+            actor.add_effect_with_name('snowy-shader', effect);
+            this._container.add_child(actor);
+
+            let ov = {
                 monitorIndex: i,
                 monitor: { x: mon.x, y: mon.y, width: mon.width, height: mon.height },
                 workArea: wa,
                 groundY: groundY,
                 actor: actor,
                 effect: effect,
-                paused: false
-            });
+                timeline: null,
+                timelineSigId: 0,
+                paused: startHidden,
+                lastRenderUs: 0
+            };
+
+            this._pushStaticUniforms(ov);
+            this._createOverlayTimeline(ov);
+            this._overlays.push(ov);
+            activeIndices.push(i);
         }
+
+        this._sim.pruneCursors(activeIndices);
     }
 
-    _setupTimeline() {
-        this._destroyTimeline();
-
-        // Synced directly to Muffin's compositor frame clock (matches 180Hz / 60Hz vsync)
-        let timelineParams = {
-            duration: 60000,
-            repeat_count: -1
-        };
-        if (this._overlays.length > 0 && this._overlays[0].actor) {
-            timelineParams.actor = this._overlays[0].actor;
+    _onOverlayFrame(ov) {
+        if (!this._isEnabled || this._allPaused || this._screenLocked || ov.paused || !ov.actor || !ov.actor.visible) {
+            return;
         }
-
-        try {
-            this._timeline = new Clutter.Timeline(timelineParams);
-        } catch (e) {
-            // Older Clutter builds may not accept `actor` in Timeline constructor
-            this._timeline = new Clutter.Timeline({
-                duration: 60000,
-                repeat_count: -1
-            });
-        }
-
-        this._lastTickUs = GLib.get_monotonic_time();
-        this._lastRenderUs = 0;
-
-        this._timelineSignalId = this._timeline.connect('new-frame', () => {
-            this._onFrame();
-        });
-        this._timeline.start();
-    }
-
-    _destroyTimeline() {
-        if (this._timeline) {
-            if (this._timelineSignalId) {
-                this._timeline.disconnect(this._timelineSignalId);
-                this._timelineSignalId = 0;
-            }
-            this._timeline.stop();
-            this._timeline = null;
-        }
-    }
-
-    _onFrame() {
-        if (!this._isEnabled || this._allPaused || this._overlays.length === 0) {
+        if (!ov.effect || ov.effect.isFailed()) {
+            this._pauseOverlay(ov);
             return;
         }
 
         let nowUs = GLib.get_monotonic_time();
 
-        // Optional FPS cap (0 = native compositor vsync, e.g. 180fps on 1440p)
-        if (!this._Physics.shouldRenderFrame(nowUs, this._lastRenderUs, this._config.fpsLimit)) {
+        // Optional FPS cap (0 = native per-monitor compositor vsync)
+        if (!this._Physics.shouldRenderFrame(nowUs, ov.lastRenderUs, this._config.fpsLimit)) {
             return;
         }
 
-        let rawDt = (this._lastTickUs > 0) ? ((nowUs - this._lastTickUs) / 1000000.0) : (1.0 / 60.0);
-        this._lastTickUs = nowUs;
-        this._lastRenderUs = nowUs;
+        let prevRenderUs = ov.lastRenderUs;
+        ov.lastRenderUs = nowUs;
 
-        this._sim.step(rawDt);
+        try {
+            // Advance shared simulation once per monotonic timestamp so multi-monitor ticks stay synchronized
+            let simDt = (this._lastSimTickUs > 0) ? ((nowUs - this._lastSimTickUs) / 1000000.0) : (1.0 / 60.0);
+            if (simDt > 0.0002) {
+                this._lastSimTickUs = nowUs;
+                this._sim.step(simDt);
+            }
 
-        // Single global pointer query per frame for subtle cursor wake
-        let pointerX = -10000;
-        let pointerY = -10000;
-        if (this._config.cursorInteraction > 0.001) {
-            try {
-                let [px, py] = global.get_pointer();
-                pointerX = px;
-                pointerY = py;
-            } catch (e) {
-                // Ignore if pointer unavailable
+            // Cache global pointer lookup within a 2ms window so multiple monitors share one query
+            if (this._config.cursorInteraction > 0.001 && (nowUs - this._lastPointerTickUs) > 2000) {
+                this._lastPointerTickUs = nowUs;
+                try {
+                    let ptr = global.get_pointer();
+                    this._pointerX = ptr[0];
+                    this._pointerY = ptr[1];
+                } catch (e) {
+                    this._pointerX = -10000;
+                    this._pointerY = -10000;
+                }
+            }
+
+            let monDt = (prevRenderUs > 0) ? ((nowUs - prevRenderUs) / 1000000.0) : (1.0 / 60.0);
+            let cState = this._sim.updateCursor(
+                ov.monitorIndex,
+                this._pointerX,
+                this._pointerY,
+                ov.monitor,
+                monDt
+            );
+
+            ov.effect.updateDynamicUniforms(
+                this._sim.time,
+                this._sim.windOffset,
+                this._sim.windTilt,
+                cState.smoothX,
+                cState.smoothY,
+                cState.vx,
+                cState.vy,
+                this._sim.accumulation,
+                ov.groundY
+            );
+
+            this._consecutiveFrameErrors = 0;
+        } catch (e) {
+            this._consecutiveFrameErrors++;
+            if (this._consecutiveFrameErrors === 1 || this._consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) {
+                global.logError('[snowy@shor] Frame render error: ' + e);
+            }
+            if (this._consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) {
+                global.logError('[snowy@shor] Too many consecutive frame errors; pausing snow to protect compositor.');
+                this._pauseAllImmediate();
             }
         }
+    }
 
-        let cfg = this._config;
-        let paramsVec = [cfg.density, cfg.flakeSize, cfg.opacity, cfg.cursorInteraction];
-        let tintVec = cfg.colorTint;
+    _pauseOverlay(ov) {
+        if (!ov.paused) {
+            ov.paused = true;
+            this._sim.resetCursor(ov.monitorIndex);
+        }
+        if (ov.timeline) {
+            try { ov.timeline.pause(); } catch (e) { /* ignore */ }
+        }
+        if (ov.actor && ov.actor.visible) {
+            ov.actor.visible = false;
+        }
+    }
 
+    _resumeOverlay(ov) {
+        ov.paused = false;
+        ov.lastRenderUs = 0;
+        if (ov.actor && !ov.actor.visible) {
+            ov.actor.visible = true;
+        }
+        if (ov.timeline) {
+            try { ov.timeline.start(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    _pauseAllImmediate() {
+        if (this._resumeTimeoutId) {
+            GLib.source_remove(this._resumeTimeoutId);
+            this._resumeTimeoutId = 0;
+        }
+        this._allPaused = true;
         for (let i = 0; i < this._overlays.length; i++) {
-            let ov = this._overlays[i];
-            if (ov.paused || !ov.actor.visible) {
-                continue;
-            }
-
-            let cState = this._sim.updateCursor(ov.monitorIndex, pointerX, pointerY, ov.monitor, rawDt);
-
-            ov.effect.updateUniforms({
-                resolution: [ov.monitor.width, ov.monitor.height],
-                time: this._sim.time,
-                windOffset: this._sim.windOffset,
-                windTilt: this._sim.windTilt,
-                mouse: [cState.smoothX, cState.smoothY],
-                mouseVel: [cState.vx, cState.vy],
-                params: paramsVec,
-                accum: [this._sim.accumulation, ov.groundY],
-                tint: tintVec
-            });
+            this._pauseOverlay(this._overlays[i]);
         }
     }
 
     _connect(obj, signal, callback) {
         if (!obj || typeof obj.connect !== 'function') {
-            return;
+            return false;
         }
         try {
             let id = obj.connect(signal, callback);
             this._signals.push({ obj: obj, id: id });
+            return true;
         } catch (e) {
             this._log('Skipped unavailable signal "' + signal + '": ' + e);
+            return false;
         }
     }
 
@@ -338,8 +564,29 @@ class SnowyController {
         if (!metaWin || this._windowSignals.has(metaWin)) {
             return;
         }
-        let ids = [];
-        let recheck = () => this._scheduleOcclusionCheck();
+        try {
+            if (typeof metaWin.is_override_redirect === 'function' && metaWin.is_override_redirect()) {
+                return;
+            }
+            if (_isIgnoredWindowType(metaWin.get_window_type())) {
+                return;
+            }
+        } catch (e) {
+            return;
+        }
+
+        // Connect 'unmanaged' first; never retain metaWin in _windowSignals without guaranteed cleanup
+        let unmanagedId = 0;
+        try {
+            unmanagedId = metaWin.connect('unmanaged', () => {
+                this._untrackWindow(metaWin);
+                this._scheduleOcclusionCheck();
+            });
+        } catch (e) {
+            return;
+        }
+
+        let ids = [unmanagedId];
         let watchSignals = [
             'notify::minimized',
             'notify::maximized-horizontally',
@@ -347,31 +594,28 @@ class SnowyController {
             'notify::fullscreen',
             'size-changed',
             'position-changed',
-            'workspace-changed',
-            'unmanaged'
+            'workspace-changed'
         ];
         for (let i = 0; i < watchSignals.length; i++) {
             try {
-                let sig = watchSignals[i];
-                let id = metaWin.connect(sig, () => {
-                    if (sig === 'unmanaged') {
-                        this._untrackWindow(metaWin);
-                    }
-                    recheck();
-                });
+                let id = metaWin.connect(watchSignals[i], this._recheckBound);
                 ids.push(id);
             } catch (e) {
-                // Ignore signals not present in this Muffin version
+                // Ignore signals absent on this Muffin build
             }
         }
         this._windowSignals.set(metaWin, ids);
     }
 
     _untrackWindow(metaWin) {
+        if (!metaWin) {
+            return;
+        }
         let ids = this._windowSignals.get(metaWin);
         if (!ids) {
             return;
         }
+        this._windowSignals.delete(metaWin);
         for (let i = 0; i < ids.length; i++) {
             try {
                 metaWin.disconnect(ids[i]);
@@ -379,59 +623,129 @@ class SnowyController {
                 // Already finalized
             }
         }
-        this._windowSignals.delete(metaWin);
+    }
+
+    _subscribeScreensaver() {
+        try {
+            this._screensaverSubId = Gio.DBus.session.signal_subscribe(
+                'org.cinnamon.ScreenSaver',
+                'org.cinnamon.ScreenSaver',
+                'ActiveChanged',
+                '/org/cinnamon/ScreenSaver',
+                null,
+                Gio.DBusSignalFlags.NONE,
+                (_conn, _sender, _path, _iface, _signal, params) => {
+                    try {
+                        let [active] = params.deep_unpack();
+                        this._onScreensaverChanged(!!active);
+                    } catch (e) {
+                        this._log('ScreenSaver ActiveChanged unpack error: ' + e);
+                    }
+                }
+            );
+
+            // Query initial lock state asynchronously
+            Gio.DBus.session.call(
+                'org.cinnamon.ScreenSaver',
+                '/org/cinnamon/ScreenSaver',
+                'org.cinnamon.ScreenSaver',
+                'GetActive',
+                null,
+                GLib.VariantType.new('(b)'),
+                Gio.DBusCallFlags.NONE,
+                1000,
+                null,
+                (conn, res) => {
+                    if (!this._isEnabled) {
+                        return;
+                    }
+                    try {
+                        let reply = conn.call_finish(res);
+                        let [active] = reply.deep_unpack();
+                        this._onScreensaverChanged(!!active);
+                    } catch (e) {
+                        // Screensaver service may not be running in some setups
+                    }
+                }
+            );
+        } catch (e) {
+            this._log('ScreenSaver D-Bus subscription unavailable: ' + e);
+        }
+    }
+
+    _unsubscribeScreensaver() {
+        if (this._screensaverSubId) {
+            try {
+                Gio.DBus.session.signal_unsubscribe(this._screensaverSubId);
+            } catch (e) { /* ignore */ }
+            this._screensaverSubId = 0;
+        }
+    }
+
+    _onScreensaverChanged(locked) {
+        if (!this._isEnabled || this._screenLocked === locked) {
+            return;
+        }
+        this._screenLocked = locked;
+        if (locked) {
+            this._log('Screen locked — pausing all snowfall.');
+            this._pauseAllImmediate();
+        } else {
+            this._log('Screen unlocked — evaluating monitors.');
+            this._scheduleOcclusionCheck();
+        }
     }
 
     _connectSignals() {
-        let recheck = () => this._scheduleOcclusionCheck();
+        let recheck = this._recheckBound;
 
-        // Monitor & panel geometry changes (hotplug, resolution/refresh changes, panel resize)
+        // Monitor hotplug / modeset changes
         this._connect(Main.layoutManager, 'monitors-changed', () => {
             this._rebuildMonitorOverlays();
-            this._setupTimeline();
             this._scheduleOcclusionCheck();
         });
 
         let display = global.display;
+        let wsMgr = global.workspace_manager;
         let screen = global.screen;
         let wm = global.window_manager;
 
+        // Prefer modern global.display & global.workspace_manager signals, falling back to global.screen
         this._connect(display, 'window-created', (_d, win) => {
             this._trackWindow(win);
             recheck();
         });
-        this._connect(display, 'in-fullscreen-changed', recheck);
-        this._connect(screen, 'in-fullscreen-changed', recheck);
-        this._connect(screen, 'workspace-switched', recheck);
-        this._connect(screen, 'restacked', recheck);
-        this._connect(screen, 'workareas-changed', () => {
+        if (!this._connect(display, 'in-fullscreen-changed', recheck)) {
+            this._connect(screen, 'in-fullscreen-changed', recheck);
+        }
+        if (!this._connect(display, 'workareas-changed', () => {
             this._updateWorkAreas();
             recheck();
-        });
+        })) {
+            this._connect(screen, 'workareas-changed', () => {
+                this._updateWorkAreas();
+                recheck();
+            });
+        }
+        if (!this._connect(display, 'restacked', recheck)) {
+            this._connect(screen, 'restacked', recheck);
+        }
+        if (!this._connect(wsMgr, 'active-workspace-changed', recheck)) {
+            this._connect(screen, 'workspace-switched', recheck);
+        }
 
         this._connect(wm, 'minimize', recheck);
         this._connect(wm, 'unminimize', recheck);
         this._connect(wm, 'map', recheck);
-        this._connect(wm, 'destroy', recheck);
+        this._connect(wm, 'destroy', (_wm, actor) => {
+            if (actor && actor.meta_window) {
+                this._untrackWindow(actor.meta_window);
+            }
+            recheck();
+        });
         this._connect(wm, 'switch-workspace', recheck);
 
-        // Keep overlay above newly created wallpaper actors when user changes wallpaper
-        let keepAbove = (_parent, child) => {
-            for (let i = 0; i < this._overlays.length; i++) {
-                let ovActor = this._overlays[i].actor;
-                if (child !== ovActor && ovActor.get_parent() === this._bgGroup) {
-                    try {
-                        this._bgGroup.set_child_above_sibling(ovActor, null);
-                    } catch (e) {
-                        // Ignore
-                    }
-                }
-            }
-        };
-        this._connect(this._bgGroup, 'child-added', keepAbove);
-        this._connect(this._bgGroup, 'actor-added', keepAbove);
-
-        // Attach to all existing windows
+        // Attach to all currently open normal windows
         let actors = global.get_window_actors();
         for (let i = 0; i < actors.length; i++) {
             if (actors[i] && actors[i].meta_window) {
@@ -445,9 +759,7 @@ class SnowyController {
             let s = this._signals[i];
             try {
                 s.obj.disconnect(s.id);
-            } catch (e) {
-                // Ignore
-            }
+            } catch (e) { /* ignore */ }
         }
         this._signals = [];
 
@@ -455,9 +767,7 @@ class SnowyController {
             for (let j = 0; j < ids.length; j++) {
                 try {
                     win.disconnect(ids[j]);
-                } catch (e) {
-                    // Ignore
-                }
+                } catch (e) { /* ignore */ }
             }
         }
         this._windowSignals.clear();
@@ -483,21 +793,45 @@ class SnowyController {
         });
     }
 
+    _getActiveWorkspace() {
+        try {
+            if (global.workspace_manager && typeof global.workspace_manager.get_active_workspace === 'function') {
+                return global.workspace_manager.get_active_workspace();
+            }
+            if (global.screen && typeof global.screen.get_active_workspace === 'function') {
+                return global.screen.get_active_workspace();
+            }
+        } catch (e) {
+            // Ignore
+        }
+        return null;
+    }
+
+    _isMonitorInFullscreen(monitorIndex) {
+        try {
+            if (global.display && typeof global.display.get_monitor_in_fullscreen === 'function') {
+                return !!global.display.get_monitor_in_fullscreen(monitorIndex);
+            }
+            if (global.screen && typeof global.screen.get_monitor_in_fullscreen === 'function') {
+                return !!global.screen.get_monitor_in_fullscreen(monitorIndex);
+            }
+        } catch (e) {
+            // Ignore
+        }
+        return false;
+    }
+
     _evaluateOcclusion() {
         if (!this._isEnabled || this._overlays.length === 0) {
             return;
         }
 
-        let activeWorkspace = null;
-        try {
-            if (global.screen && typeof global.screen.get_active_workspace === 'function') {
-                activeWorkspace = global.screen.get_active_workspace();
-            } else if (global.workspace_manager && typeof global.workspace_manager.get_active_workspace === 'function') {
-                activeWorkspace = global.workspace_manager.get_active_workspace();
-            }
-        } catch (e) {
-            activeWorkspace = null;
+        if (this._screenLocked) {
+            this._pauseAllImmediate();
+            return;
         }
+
+        let activeWorkspace = this._getActiveWorkspace();
 
         let monitorDescs = [];
         for (let i = 0; i < this._overlays.length; i++) {
@@ -508,7 +842,8 @@ class SnowyController {
                 y: ov.monitor.y,
                 width: ov.monitor.width,
                 height: ov.monitor.height,
-                workArea: ov.workArea
+                workArea: ov.workArea,
+                inFullscreen: this._isMonitorInFullscreen(ov.monitorIndex)
             });
         }
 
@@ -524,22 +859,13 @@ class SnowyController {
                 continue;
             }
 
-            // Skip windows on other workspaces unless sticky
             if (activeWorkspace && typeof win.located_on_workspace === 'function') {
                 if (!win.is_on_all_workspaces() && !win.located_on_workspace(activeWorkspace)) {
                     continue;
                 }
             }
 
-            let wType = win.get_window_type();
-            let isDesktopOrDock = (
-                wType === Meta.WindowType.DESKTOP ||
-                wType === Meta.WindowType.DOCK ||
-                wType === Meta.WindowType.NOTIFICATION ||
-                wType === Meta.WindowType.TOOLTIP ||
-                wType === Meta.WindowType.SPLASHSCREEN
-            );
-
+            let isDesktopOrDock = _isIgnoredWindowType(win.get_window_type());
             let rect = null;
             try {
                 let r = win.get_frame_rect();
@@ -549,10 +875,12 @@ class SnowyController {
             }
 
             let maxFlags = win.get_maximized();
+            let isMaxBoth = (maxFlags & Meta.MaximizeFlags.BOTH) === Meta.MaximizeFlags.BOTH;
+
             winDescs.push({
                 monitorIndex: win.get_monitor(),
                 isFullscreen: win.is_fullscreen(),
-                isMaximizedBoth: maxFlags === Meta.MaximizeFlags.BOTH,
+                isMaximizedBoth: isMaxBoth,
                 isVisible: true,
                 isDesktopOrDock: isDesktopOrDock,
                 rect: rect
@@ -561,44 +889,41 @@ class SnowyController {
 
         let result = this._Physics.computeMonitorOcclusion(monitorDescs, winDescs, this._config);
 
-        for (let k = 0; k < this._overlays.length; k++) {
-            let ov = this._overlays[k];
-            let shouldPause = !!result.pausedByMonitor[ov.monitorIndex];
-            ov.paused = shouldPause;
-            if (ov.actor) {
-                ov.actor.visible = !shouldPause;
-            }
-        }
-
         if (!result.anyActive) {
-            if (this._resumeTimeoutId) {
-                GLib.source_remove(this._resumeTimeoutId);
-                this._resumeTimeoutId = 0;
-            }
             if (!this._allPaused) {
-                this._allPaused = true;
-                if (this._timeline) {
-                    this._timeline.pause();
-                }
                 this._log('Auto-paused (all monitors covered or fullscreen active).');
             }
-        } else if (this._allPaused) {
-            // Brief grace delay on resume so alt-tabbing / closing a game feels crisp
+            this._pauseAllImmediate();
+            return;
+        }
+
+        if (this._allPaused) {
+            // Brief grace delay before unhiding & restarting timelines together (no frozen frame!)
             if (!this._resumeTimeoutId) {
                 let delay = Math.max(0, this._config.resumeDelayMs || 0);
                 this._resumeTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                     this._resumeTimeoutId = 0;
-                    if (!this._isEnabled) {
+                    if (!this._isEnabled || this._screenLocked) {
                         return GLib.SOURCE_REMOVE;
                     }
                     this._allPaused = false;
-                    this._lastTickUs = GLib.get_monotonic_time();
-                    if (this._timeline) {
-                        this._timeline.start();
-                    }
+                    this._lastSimTickUs = GLib.get_monotonic_time();
+                    // Re-evaluate fresh state before resuming individual monitors
+                    this._evaluateOcclusion();
                     this._log('Resumed snowfall.');
                     return GLib.SOURCE_REMOVE;
                 });
+            }
+            return;
+        }
+
+        // Apply per-monitor active/paused states independently (180Hz & 60Hz monitors independent)
+        for (let k = 0; k < this._overlays.length; k++) {
+            let ov = this._overlays[k];
+            if (result.pausedByMonitor[ov.monitorIndex]) {
+                this._pauseOverlay(ov);
+            } else {
+                this._resumeOverlay(ov);
             }
         }
     }
