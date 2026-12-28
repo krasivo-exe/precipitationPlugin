@@ -112,6 +112,8 @@ class SnowyController {
         this._bgActor = null;
         this._container = null;
         this._overlays = [];
+        this._timeline = null;
+        this._timelineSigId = 0;
 
         this._signals = [];
         this._windowSignals = new Map();
@@ -120,6 +122,7 @@ class SnowyController {
         this._recheckBound = () => this._scheduleOcclusionCheck();
 
         this._lastSimTickUs = 0;
+        this._lastFrameUs = 0;
         this._lastPointerTickUs = 0;
         this._pointerX = -10000;
         this._pointerY = -10000;
@@ -375,6 +378,7 @@ class SnowyController {
         this._lastSimTickUs = GLib.get_monotonic_time();
 
         this._rebuildMonitorOverlays();
+        this._setupTimeline();
         this._connectSignals();
         this._subscribeScreensaver();
         this._registerHotkeys();
@@ -394,6 +398,7 @@ class SnowyController {
         this._isEnabled = false;
 
         this._cancelTimers();
+        this._destroyTimeline();
         this._unregisterHotkeys();
         this._unsubscribeScreensaver();
         this._disconnectSignals();
@@ -436,8 +441,17 @@ class SnowyController {
                 return;
             }
             if (bgActor.get_parent() === parent && typeof parent.set_child_above_sibling === 'function') {
+                // No-op if already pinned immediately above bgActor (avoids Clutter relayout & FBO invalidation)
+                if (typeof this._container.get_previous_sibling === 'function' &&
+                    this._container.get_previous_sibling() === bgActor) {
+                    return;
+                }
                 parent.set_child_above_sibling(this._container, bgActor);
             } else if (typeof parent.set_child_below_sibling === 'function') {
+                if (typeof parent.get_first_child === 'function' &&
+                    parent.get_first_child() === this._container) {
+                    return;
+                }
                 parent.set_child_below_sibling(this._container, null);
             }
         } catch (e) {
@@ -456,27 +470,55 @@ class SnowyController {
         }
     }
 
-    _stopOverlayTimeline(ov) {
-        if (!ov || !ov.timeline) {
+    _setupTimeline() {
+        this._destroyTimeline();
+
+        // Single synchronized timeline bound to global.stage so all active monitors
+        // update atomically in the same X11 compositor frame (no out-of-phase partial swaps).
+        let timeline = null;
+        try {
+            timeline = new Clutter.Timeline({
+                duration: 60000,
+                repeat_count: -1,
+                actor: global.stage
+            });
+        } catch (e) {
+            timeline = new Clutter.Timeline({
+                duration: 60000,
+                repeat_count: -1
+            });
+        }
+
+        this._timeline = timeline;
+        this._lastFrameUs = 0;
+        this._timelineSigId = timeline.connect('new-frame', () => {
+            this._onFrame();
+        });
+
+        if (!this._allPaused && !this._screenLocked && this._config.weatherEnabled) {
+            timeline.start();
+        }
+    }
+
+    _destroyTimeline() {
+        if (!this._timeline) {
             return;
         }
         try {
-            if (ov.timelineSigId) {
-                ov.timeline.disconnect(ov.timelineSigId);
-                ov.timelineSigId = 0;
+            if (this._timelineSigId) {
+                this._timeline.disconnect(this._timelineSigId);
+                this._timelineSigId = 0;
             }
         } catch (e) { /* ignore */ }
         try {
-            ov.timeline.stop();
+            this._timeline.stop();
         } catch (e) { /* ignore */ }
-        ov.timeline = null;
+        this._timeline = null;
     }
 
     _destroyOverlays() {
         for (let i = 0; i < this._overlays.length; i++) {
             let ov = this._overlays[i];
-
-            this._stopOverlayTimeline(ov);
 
             if (ov.effect) {
                 try { ov.effect.enabled = false; } catch (e) { /* ignore */ }
@@ -558,31 +600,6 @@ class SnowyController {
         }
     }
 
-    _createOverlayTimeline(ov) {
-        let timeline = null;
-        try {
-            timeline = new Clutter.Timeline({
-                duration: 60000,
-                repeat_count: -1,
-                actor: ov.actor
-            });
-        } catch (e) {
-            timeline = new Clutter.Timeline({
-                duration: 60000,
-                repeat_count: -1
-            });
-        }
-
-        ov.timeline = timeline;
-        ov.timelineSigId = timeline.connect('new-frame', () => {
-            this._onOverlayFrame(ov);
-        });
-
-        if (!this._allPaused && !this._screenLocked && this._config.weatherEnabled && !ov.paused) {
-            timeline.start();
-        }
-    }
-
     _rebuildMonitorOverlays() {
         this._destroyOverlays();
         if (!this._container) {
@@ -635,14 +652,10 @@ class SnowyController {
                 groundY: groundY,
                 actor: actor,
                 effect: effect,
-                timeline: null,
-                timelineSigId: 0,
-                paused: startHidden,
-                lastRenderUs: 0
+                paused: startHidden
             };
 
             this._pushStaticUniforms(ov);
-            this._createOverlayTimeline(ov);
             this._overlays.push(ov);
             activeIndices.push(i);
         }
@@ -650,73 +663,79 @@ class SnowyController {
         this._sim.pruneCursors(activeIndices);
     }
 
-    _onOverlayFrame(ov) {
+    _onFrame() {
         if (!this._isEnabled || !this._config.weatherEnabled || this._allPaused || this._screenLocked ||
-            ov.paused || !ov.actor || !ov.actor.visible) {
-            return;
-        }
-        if (!ov.effect || ov.effect.isFailed()) {
-            this._pauseOverlay(ov);
+            this._overlays.length === 0) {
             return;
         }
 
         let nowUs = GLib.get_monotonic_time();
-
-        if (!this._Physics.shouldRenderFrame(nowUs, ov.lastRenderUs, this._config.fpsLimit)) {
+        if (!this._Physics.shouldRenderFrame(nowUs, this._lastFrameUs, this._config.fpsLimit)) {
             return;
         }
 
-        let prevRenderUs = ov.lastRenderUs;
-        ov.lastRenderUs = nowUs;
+        let prevFrameUs = this._lastFrameUs;
+        this._lastFrameUs = nowUs;
 
         try {
-            let simDt = (this._lastSimTickUs > 0) ? ((nowUs - this._lastSimTickUs) / 1000000.0) : (1.0 / 60.0);
-            if (simDt > 0.0002) {
-                this._lastSimTickUs = nowUs;
-                this._sim.step(simDt);
-            }
+            let dt = (this._lastSimTickUs > 0) ? ((nowUs - this._lastSimTickUs) / 1000000.0) : (1.0 / 60.0);
+            this._lastSimTickUs = nowUs;
+            this._sim.step(dt);
 
-            let mx = -10.0;
-            let my = -10.0;
-            let mvx = 0.0;
-            let mvy = 0.0;
-            if (this._config.weatherMode === 'snow' && this._config.cursorInteraction > 0.001) {
-                if ((nowUs - this._lastPointerTickUs) > 2000) {
-                    this._lastPointerTickUs = nowUs;
-                    try {
-                        let ptr = global.get_pointer();
-                        this._pointerX = ptr[0];
-                        this._pointerY = ptr[1];
-                    } catch (e) {
-                        this._pointerX = -10000;
-                        this._pointerY = -10000;
-                    }
+            let wantCursor = (this._config.weatherMode === 'snow' && this._config.cursorInteraction > 0.001);
+            if (wantCursor) {
+                try {
+                    let ptr = global.get_pointer();
+                    this._pointerX = ptr[0];
+                    this._pointerY = ptr[1];
+                } catch (e) {
+                    this._pointerX = -10000;
+                    this._pointerY = -10000;
                 }
-                let monDt = (prevRenderUs > 0) ? ((nowUs - prevRenderUs) / 1000000.0) : (1.0 / 60.0);
-                let cState = this._sim.updateCursor(
-                    ov.monitorIndex,
-                    this._pointerX,
-                    this._pointerY,
-                    ov.monitor,
-                    monDt
-                );
-                mx = cState.smoothX;
-                my = cState.smoothY;
-                mvx = cState.vx;
-                mvy = cState.vy;
             }
 
-            ov.effect.updateDynamicUniforms(
-                this._sim.time,
-                this._sim.windOffset,
-                this._sim.windTilt,
-                mx,
-                my,
-                mvx,
-                mvy,
-                this._sim.accumulation,
-                ov.groundY
-            );
+            let monDt = (prevFrameUs > 0) ? ((nowUs - prevFrameUs) / 1000000.0) : (1.0 / 60.0);
+
+            for (let i = 0; i < this._overlays.length; i++) {
+                let ov = this._overlays[i];
+                if (ov.paused || !ov.actor || !ov.actor.visible) {
+                    continue;
+                }
+                if (!ov.effect || ov.effect.isFailed()) {
+                    this._pauseOverlay(ov);
+                    continue;
+                }
+
+                let mx = -10.0;
+                let my = -10.0;
+                let mvx = 0.0;
+                let mvy = 0.0;
+                if (wantCursor) {
+                    let cState = this._sim.updateCursor(
+                        ov.monitorIndex,
+                        this._pointerX,
+                        this._pointerY,
+                        ov.monitor,
+                        monDt
+                    );
+                    mx = cState.smoothX;
+                    my = cState.smoothY;
+                    mvx = cState.vx;
+                    mvy = cState.vy;
+                }
+
+                ov.effect.updateDynamicUniforms(
+                    this._sim.time,
+                    this._sim.windOffset,
+                    this._sim.windTilt,
+                    mx,
+                    my,
+                    mvx,
+                    mvy,
+                    this._sim.accumulation,
+                    ov.groundY
+                );
+            }
 
             this._consecutiveFrameErrors = 0;
         } catch (e) {
@@ -736,9 +755,6 @@ class SnowyController {
             ov.paused = true;
             this._sim.resetCursor(ov.monitorIndex);
         }
-        if (ov.timeline) {
-            try { ov.timeline.pause(); } catch (e) { /* ignore */ }
-        }
         if (ov.actor && ov.actor.visible) {
             ov.actor.visible = false;
         }
@@ -746,12 +762,8 @@ class SnowyController {
 
     _resumeOverlay(ov) {
         ov.paused = false;
-        ov.lastRenderUs = 0;
         if (ov.actor && !ov.actor.visible) {
             ov.actor.visible = true;
-        }
-        if (ov.timeline) {
-            try { ov.timeline.start(); } catch (e) { /* ignore */ }
         }
     }
 
@@ -761,6 +773,9 @@ class SnowyController {
             this._resumeTimeoutId = 0;
         }
         this._allPaused = true;
+        if (this._timeline) {
+            try { this._timeline.pause(); } catch (e) { /* ignore */ }
+        }
         for (let i = 0; i < this._overlays.length; i++) {
             this._pauseOverlay(this._overlays[i]);
         }
@@ -1140,6 +1155,7 @@ class SnowyController {
             return;
         }
 
+        // Apply per-monitor visibility and ensure the synchronized stage timeline is running
         for (let k = 0; k < this._overlays.length; k++) {
             let ov = this._overlays[k];
             if (result.pausedByMonitor[ov.monitorIndex]) {
@@ -1147,6 +1163,10 @@ class SnowyController {
             } else {
                 this._resumeOverlay(ov);
             }
+        }
+        if (this._timeline && !this._timeline.is_playing()) {
+            this._lastFrameUs = 0;
+            try { this._timeline.start(); } catch (e) { /* ignore */ }
         }
     }
 }
