@@ -2,7 +2,7 @@
   "uuid": "snowy@shor",
   "name": "Snowy Desktop Wallpaper",
   "description": "GPU-accelerated 60-180fps crisp classic parallax snowfall over your desktop wallpaper with gentle wind, growing sculpted snowbank, and automatic gaming/fullscreen/lockscreen pause.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "cinnamon-version": [
     "6.2",
     "6.4",

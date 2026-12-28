@@ -116,12 +116,49 @@ def test_occlusion_and_pacing_reference() -> None:
          "workArea": {"x": 2560, "y": 180, "width": 1920, "height": 1080}, "inFullscreen": False},
     ]
 
+    def union_cov(wa, rects):
+        area = wa["width"] * wa["height"]
+        if area <= 0 or not rects:
+            return 0.0
+        clipped = []
+        xs = set()
+        for r in rects:
+            x1 = max(wa["x"], r["x"])
+            y1 = max(wa["y"], r["y"])
+            x2 = min(wa["x"] + wa["width"], r["x"] + r["width"])
+            y2 = min(wa["y"] + wa["height"], r["y"] + r["height"])
+            if x2 > x1 and y2 > y1:
+                clipped.append((x1, y1, x2, y2))
+                xs.add(x1)
+                xs.add(x2)
+        if not clipped:
+            return 0.0
+        sxs = sorted(xs)
+        cov = 0.0
+        for a, b in zip(sxs, sxs[1:]):
+            ys = sorted((y1, y2) for x1, y1, x2, y2 in clipped if x1 <= a and x2 >= b)
+            if not ys:
+                continue
+            cs, ce = ys[0]
+            mh = 0.0
+            for y1, y2 in ys[1:]:
+                if y1 <= ce:
+                    ce = max(ce, y2)
+                else:
+                    mh += ce - cs
+                    cs, ce = y1, y2
+            mh += ce - cs
+            cov += (b - a) * mh
+        return cov / area
+
     def compute(mons, windows, pause_all_fs=True, pause_max=True, thresh=0.95):
         paused = {}
+        rects_by_mon = {}
         any_fs = False
         for m in mons:
             is_fs = bool(m.get("inFullscreen", False))
             paused[m["index"]] = is_fs
+            rects_by_mon[m["index"]] = []
             if is_fs:
                 any_fs = True
         for w in windows:
@@ -139,17 +176,12 @@ def test_occlusion_and_pacing_reference() -> None:
             r = w.get("rect")
             if r:
                 for m in mons:
-                    if paused[m["index"]]:
-                        continue
-                    wa = m["workArea"]
-                    ix1 = max(wa["x"], r["x"])
-                    iy1 = max(wa["y"], r["y"])
-                    ix2 = min(wa["x"] + wa["width"], r["x"] + r["width"])
-                    iy2 = min(wa["y"] + wa["height"], r["y"] + r["height"])
-                    if ix2 > ix1 and iy2 > iy1:
-                        cov = ((ix2 - ix1) * (iy2 - iy1)) / (wa["width"] * wa["height"])
-                        if cov >= thresh:
-                            paused[m["index"]] = True
+                    if not paused[m["index"]]:
+                        rects_by_mon[m["index"]].append(r)
+        if pause_max:
+            for m in mons:
+                if not paused[m["index"]] and union_cov(m["workArea"], rects_by_mon[m["index"]]) >= thresh:
+                    paused[m["index"]] = True
         if any_fs and pause_all_fs:
             for m in mons:
                 paused[m["index"]] = True
@@ -165,6 +197,33 @@ def test_occlusion_and_pacing_reference() -> None:
         {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": True, "isVisible": True, "isDesktopOrDock": False},
     ])
     require(p == {0: True, 1: False} and active is True, "Maximized monitor 0 should leave monitor 1 active")
+
+    # Two full side-by-side tiled windows on monitor 0 -> pauses monitor 0, leaves monitor 1 active
+    p, active = compute(monitors, [
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 0, "y": 0, "width": 1280, "height": 1400}},
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 1280, "y": 0, "width": 1280, "height": 1400}},
+    ])
+    require(p == {0: True, 1: False} and active is True, "Two full side-by-side windows should pause monitor 0")
+
+    # Two side-by-side windows with margins (~75% coverage) -> keeps snowing around them
+    p, active = compute(monitors, [
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 100, "y": 80, "width": 1100, "height": 1200}},
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 1360, "y": 80, "width": 1100, "height": 1200}},
+    ])
+    require(p == {0: False, 1: False} and active is True, "Side-by-side windows with margins should stay active")
+
+    # Two overlapping windows (60% each, 75% union) -> must NOT sum to 120%
+    p, active = compute(monitors, [
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 0, "y": 0, "width": 1536, "height": 1400}},
+        {"monitorIndex": 0, "isFullscreen": False, "isMaximizedBoth": False, "isVisible": True, "isDesktopOrDock": False,
+         "rect": {"x": 384, "y": 0, "width": 1536, "height": 1400}},
+    ])
+    require(p == {0: False, 1: False} and active is True, "Overlapping 75% union must stay active")
 
     # Verify dt-independent wrapped-phase wind integration (60Hz vs 180Hz)
     two_pi = 2.0 * math.pi

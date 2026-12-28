@@ -247,22 +247,99 @@ function shouldRenderFrame(nowUs, lastFrameUs, fpsLimit) {
 }
 
 /**
+ * Compute exact union area of a list of axis-aligned rectangles clipped to workArea
+ * using an X-coordinate sweep line. Handles 2+ tiled/side-by-side windows accurately.
+ */
+function _computeUnionCoverage(workArea, rects) {
+    var waArea = workArea.width * workArea.height;
+    if (waArea <= 0 || !rects || rects.length === 0) {
+        return 0.0;
+    }
+
+    var waX1 = workArea.x;
+    var waY1 = workArea.y;
+    var waX2 = workArea.x + workArea.width;
+    var waY2 = workArea.y + workArea.height;
+
+    var clipped = [];
+    var xs = [];
+    for (var i = 0; i < rects.length; i++) {
+        var r = rects[i];
+        var x1 = Math.max(waX1, r.x);
+        var y1 = Math.max(waY1, r.y);
+        var x2 = Math.min(waX2, r.x + r.width);
+        var y2 = Math.min(waY2, r.y + r.height);
+        if (x2 > x1 && y2 > y1) {
+            clipped.push({ x1: x1, y1: y1, x2: x2, y2: y2 });
+            xs.push(x1, x2);
+        }
+    }
+
+    if (clipped.length === 0) {
+        return 0.0;
+    }
+
+    xs.sort(function (a, b) { return a - b; });
+
+    var coveredArea = 0.0;
+    for (var s = 0; s < xs.length - 1; s++) {
+        var sx1 = xs[s];
+        var sx2 = xs[s + 1];
+        if (sx2 <= sx1) {
+            continue;
+        }
+
+        // Gather Y-intervals of all clipped rects spanning this X strip
+        var ys = [];
+        for (var c = 0; c < clipped.length; c++) {
+            var cr = clipped[c];
+            if (cr.x1 <= sx1 && cr.x2 >= sx2) {
+                ys.push([cr.y1, cr.y2]);
+            }
+        }
+        if (ys.length === 0) {
+            continue;
+        }
+
+        ys.sort(function (a, b) { return a[0] - b[0]; });
+        var mergedH = 0.0;
+        var curStart = ys[0][0];
+        var curEnd = ys[0][1];
+        for (var y = 1; y < ys.length; y++) {
+            if (ys[y][0] <= curEnd) {
+                if (ys[y][1] > curEnd) {
+                    curEnd = ys[y][1];
+                }
+            } else {
+                mergedH += (curEnd - curStart);
+                curStart = ys[y][0];
+                curEnd = ys[y][1];
+            }
+        }
+        mergedH += (curEnd - curStart);
+        coveredArea += (sx2 - sx1) * mergedH;
+    }
+
+    return coveredArea / waArea;
+}
+
+/**
  * Compute per-monitor pause state from monitor descriptors, window descriptors,
  * and optional authoritative compositor fullscreen monitor flags.
  *
- * monitors: [{ index, x, y, width, height, workArea: { x, y, width, height }, inFullscreen?: bool }]
- * windows:  [{ monitorIndex, isFullscreen, isMaximizedBoth, isVisible, isDesktopOrDock, rect: { x, y, width, height } }]
- * config:   { pauseAllOnFullscreen, pauseMonitorOnMaximized, occlusionCoverageThreshold }
- *
- * Returns: { anyFullscreen: bool, pausedByMonitor: { [index]: bool }, anyActive: bool }
+ * Detects single maximized/fullscreen windows AND multi-window tiled coverage
+ * (e.g. two side-by-side windows covering >= threshold of a monitor's work area).
  */
 function computeMonitorOcclusion(monitors, windows, config) {
     var pausedByMonitor = {};
     var anyFullscreen = false;
+    var rectsByMonitor = {};
 
     for (var i = 0; i < monitors.length; i++) {
+        var idx = monitors[i].index;
         var isMonFs = !!monitors[i].inFullscreen;
-        pausedByMonitor[monitors[i].index] = isMonFs;
+        pausedByMonitor[idx] = isMonFs;
+        rectsByMonitor[idx] = [];
         if (isMonFs) {
             anyFullscreen = true;
         }
@@ -299,28 +376,27 @@ function computeMonitorOcclusion(monitors, windows, config) {
             continue;
         }
 
-        // Also catch borderless/tiled/near-fullscreen windows covering >= threshold of work area
-        if (win.rect) {
+        if (win.rect && win.rect.width > 0 && win.rect.height > 0) {
             for (var m = 0; m < monitors.length; m++) {
                 var mon = monitors[m];
                 if (pausedByMonitor[mon.index]) {
                     continue;
                 }
-                var wa = mon.workArea || mon;
-                var area = wa.width * wa.height;
-                if (area <= 0) {
-                    continue;
-                }
-                var ix1 = Math.max(wa.x, win.rect.x);
-                var iy1 = Math.max(wa.y, win.rect.y);
-                var ix2 = Math.min(wa.x + wa.width, win.rect.x + win.rect.width);
-                var iy2 = Math.min(wa.y + wa.height, win.rect.y + win.rect.height);
-                if (ix2 > ix1 && iy2 > iy1) {
-                    var covered = ((ix2 - ix1) * (iy2 - iy1)) / area;
-                    if (covered >= threshold) {
-                        pausedByMonitor[mon.index] = true;
-                    }
-                }
+                rectsByMonitor[mon.index].push(win.rect);
+            }
+        }
+    }
+
+    // Evaluate exact multi-window union coverage per non-paused monitor
+    if (config.pauseMonitorOnMaximized) {
+        for (var u = 0; u < monitors.length; u++) {
+            var monU = monitors[u];
+            if (pausedByMonitor[monU.index]) {
+                continue;
+            }
+            var wa = monU.workArea || monU;
+            if (_computeUnionCoverage(wa, rectsByMonitor[monU.index]) >= threshold) {
+                pausedByMonitor[monU.index] = true;
             }
         }
     }

@@ -203,6 +203,7 @@ static int run_resolution_bench(
     GLuint vao,
     int w,
     int h,
+    float accumAmt,
     float groundY,
     int frames,
     const char *png_out
@@ -252,7 +253,7 @@ static int run_resolution_bench(
 
     glUniform2f(loc_res, (float)w, (float)h);
     glUniform4f(loc_params, 1.0f, 1.0f, 0.95f, 0.0f);
-    glUniform2f(loc_accum, 1.0f, groundY);
+    glUniform2f(loc_accum, accumAmt, groundY);
     glUniform3f(loc_tint, 0.98f, 0.99f, 1.00f);
 
     /* Warmup frames */
@@ -346,6 +347,7 @@ int main(int argc, char **argv) {
     const char *frag_path = (argc > 1) ? argv[1] : "test/out/snowy_330.frag";
     const char *png_1440 = (argc > 2) ? argv[2] : "test/out/preview_1440p.png";
     const char *png_1080 = (argc > 3) ? argv[3] : "test/out/preview_1080p.png";
+    const char *png_early = (argc > 4) ? argv[4] : "test/out/preview_1440p_early.png";
 
     int rc = 1;
     Display *dpy = NULL;
@@ -454,11 +456,13 @@ int main(int argc, char **argv) {
     glGenVertexArrays(1, &vao);
 
     /* Primary monitor: 2560x1440 with 40px Cinnamon bottom panel (groundY = 1400/1440 = 0.9722) */
-    int rc1440 = run_resolution_bench(prog, vao, 2560, 1440, 1400.0f / 1440.0f, 300, png_1440);
+    int rc1440 = run_resolution_bench(prog, vao, 2560, 1440, 1.0f, 1400.0f / 1440.0f, 300, png_1440);
+    /* Early/minimal snowbank check (accum = 0.08): verify zero jarring white horizontal line */
+    int rcEarly = run_resolution_bench(prog, vao, 2560, 1440, 0.08f, 1400.0f / 1440.0f, 10, png_early);
     /* Secondary monitor: 1920x1080 with no bottom panel (groundY = 1.0) */
-    int rc1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 300, png_1080);
+    int rc1080 = run_resolution_bench(prog, vao, 1920, 1080, 1.0f, 1.0f, 300, png_1080);
 
-    rc = (rc1440 == 0 && rc1080 == 0) ? 0 : 1;
+    rc = (rc1440 == 0 && rcEarly == 0 && rc1080 == 0) ? 0 : 1;
 
 cleanup:
     free(frag_src);

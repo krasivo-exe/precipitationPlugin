@@ -82,16 +82,49 @@ sim.updateCursor(1, 3000, 500, { x: 2560, y: 0, width: 1920, height: 1080 }, 1.0
 sim.pruneCursors([0]);
 assert(sim._cursors[1] === undefined, 'pruneCursors must remove disconnected monitors');
 
-// 3. Occlusion & authoritative inFullscreen
+// 3. Occlusion: authoritative inFullscreen + multi-window side-by-side union coverage
+var mon0Desc = { index: 0, x: 0, y: 0, width: 2560, height: 1440, workArea: { x: 0, y: 0, width: 2560, height: 1400 }, inFullscreen: false };
+var mon1Desc = { index: 1, x: 2560, y: 0, width: 1920, height: 1080, workArea: { x: 2560, y: 0, width: 1920, height: 1080 }, inFullscreen: false };
+
 var occ = Physics.computeMonitorOcclusion(
-    [
-        { index: 0, x: 0, y: 0, width: 2560, height: 1440, workArea: { x: 0, y: 0, width: 2560, height: 1400 }, inFullscreen: true },
-        { index: 1, x: 2560, y: 0, width: 1920, height: 1080, workArea: { x: 2560, y: 0, width: 1920, height: 1080 }, inFullscreen: false }
-    ],
+    [Object.assign({}, mon0Desc, { inFullscreen: true }), mon1Desc],
     [],
     Config.getConfig()
 );
 assert(occ.anyFullscreen === true && occ.anyActive === false, 'authoritative inFullscreen must pause all monitors');
+
+// Two side-by-side tiled windows covering 100% of monitor 0 -> monitor 0 paused, monitor 1 active
+var occTiled = Physics.computeMonitorOcclusion(
+    [mon0Desc, mon1Desc],
+    [
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 0, y: 0, width: 1280, height: 1400 } },
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 1280, y: 0, width: 1280, height: 1400 } }
+    ],
+    Config.getConfig()
+);
+assert(occTiled.pausedByMonitor[0] === true && occTiled.pausedByMonitor[1] === false, 'two full side-by-side windows should pause monitor 0');
+
+// Two side-by-side windows with visible wallpaper around them (~75% coverage) -> stays active
+var occGapped = Physics.computeMonitorOcclusion(
+    [mon0Desc, mon1Desc],
+    [
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 100, y: 80, width: 1100, height: 1200 } },
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 1360, y: 80, width: 1100, height: 1200 } }
+    ],
+    Config.getConfig()
+);
+assert(occGapped.pausedByMonitor[0] === false && occGapped.pausedByMonitor[1] === false, 'side-by-side windows with wallpaper margins should keep snowing around them');
+
+// Two heavily overlapping windows (60% each, union = 75%) must NOT falsely sum to 120%
+var occOverlap = Physics.computeMonitorOcclusion(
+    [mon0Desc],
+    [
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 0, y: 0, width: 1536, height: 1400 } },
+        { monitorIndex: 0, isFullscreen: false, isMaximizedBoth: false, isVisible: true, isDesktopOrDock: false, rect: { x: 384, y: 0, width: 1536, height: 1400 } }
+    ],
+    Config.getConfig()
+);
+assert(occOverlap.pausedByMonitor[0] === false, 'overlapping windows covering 75% union must not falsely trigger 95% pause');
 
 // 4. FPS cap frame pacing
 assert(Physics.shouldRenderFrame(16667, 0, 60) === true, 'first frame always renders');

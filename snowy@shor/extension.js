@@ -102,7 +102,9 @@ class SnowyController {
         this._config = this._Config.getConfig();
         this._sim = new this._Physics.SnowSimulation(this._config);
 
-        // Dedicated sibling container placed immediately above global.background_actor
+        // Dedicated sibling container pinned strictly above global.background_actor
+        // and strictly below every application window (even across Muffin restacking)
+        this._bgActor = null;
         this._container = null;
         // Per-monitor { monitorIndex, monitor, workArea, groundY, actor, effect, timeline, timelineSigId, paused, lastRenderUs }
         this._overlays = [];
@@ -149,6 +151,7 @@ class SnowyController {
             return;
         }
 
+        this._bgActor = bgActor;
         this._container = new Clutter.Actor({
             name: 'snowy-wallpaper-container',
             reactive: false
@@ -169,6 +172,7 @@ class SnowyController {
             global.logError('[snowy@shor] Failed to attach overlay container: ' + e);
             try { this._container.destroy(); } catch (_err) { /* ignore */ }
             this._container = null;
+            this._bgActor = null;
             return;
         }
 
@@ -181,6 +185,7 @@ class SnowyController {
         this._rebuildMonitorOverlays();
         this._connectSignals();
         this._subscribeScreensaver();
+        this._restackContainer();
         this._scheduleOcclusionCheck();
 
         global.log('[snowy@shor] Enabled on ' + this._overlays.length + ' monitor(s).');
@@ -213,8 +218,34 @@ class SnowyController {
             }
             this._container = null;
         }
+        this._bgActor = null;
 
         global.log('[snowy@shor] Disabled.');
+    }
+
+    /**
+     * Re-pin our snow container directly above global.background_actor so Muffin's
+     * sync_actor_stacking() can NEVER push snow above normal or tiled application windows.
+     */
+    _restackContainer() {
+        if (!this._isEnabled || !this._container) {
+            return;
+        }
+        try {
+            let bgActor = global.background_actor || this._bgActor || Main.layoutManager._backgroundGroup;
+            let parent = this._container.get_parent();
+            if (!parent || !bgActor) {
+                return;
+            }
+            if (bgActor.get_parent() === parent && typeof parent.set_child_above_sibling === 'function') {
+                parent.set_child_above_sibling(this._container, bgActor);
+            } else if (typeof parent.set_child_below_sibling === 'function') {
+                // Fallback if bgActor moved: keep container at the bottom of its parent
+                parent.set_child_below_sibling(this._container, null);
+            }
+        } catch (e) {
+            this._log('Restack container skipped: ' + e);
+        }
     }
 
     /**
@@ -707,10 +738,15 @@ class SnowyController {
 
     _connectSignals() {
         let recheck = this._recheckBound;
+        let restackAndRecheck = () => {
+            this._restackContainer();
+            recheck();
+        };
 
         // Monitor hotplug / modeset changes
         this._connect(Main.layoutManager, 'monitors-changed', () => {
             this._rebuildMonitorOverlays();
+            this._restackContainer();
             this._scheduleOcclusionCheck();
         });
 
@@ -722,37 +758,40 @@ class SnowyController {
         // Prefer modern global.display & global.workspace_manager signals, falling back to global.screen
         this._connect(display, 'window-created', (_d, win) => {
             this._trackWindow(win);
-            recheck();
+            restackAndRecheck();
         });
-        if (!this._connect(display, 'in-fullscreen-changed', recheck)) {
-            this._connect(screen, 'in-fullscreen-changed', recheck);
+        this._connect(display, 'notify::focus-window', () => {
+            this._restackContainer();
+        });
+        if (!this._connect(display, 'in-fullscreen-changed', restackAndRecheck)) {
+            this._connect(screen, 'in-fullscreen-changed', restackAndRecheck);
         }
         if (!this._connect(display, 'workareas-changed', () => {
             this._updateWorkAreas();
-            recheck();
+            restackAndRecheck();
         })) {
             this._connect(screen, 'workareas-changed', () => {
                 this._updateWorkAreas();
-                recheck();
+                restackAndRecheck();
             });
         }
-        if (!this._connect(display, 'restacked', recheck)) {
-            this._connect(screen, 'restacked', recheck);
+        if (!this._connect(display, 'restacked', restackAndRecheck)) {
+            this._connect(screen, 'restacked', restackAndRecheck);
         }
-        if (!this._connect(wsMgr, 'active-workspace-changed', recheck)) {
-            this._connect(screen, 'workspace-switched', recheck);
+        if (!this._connect(wsMgr, 'active-workspace-changed', restackAndRecheck)) {
+            this._connect(screen, 'workspace-switched', restackAndRecheck);
         }
 
-        this._connect(wm, 'minimize', recheck);
-        this._connect(wm, 'unminimize', recheck);
-        this._connect(wm, 'map', recheck);
+        this._connect(wm, 'minimize', restackAndRecheck);
+        this._connect(wm, 'unminimize', restackAndRecheck);
+        this._connect(wm, 'map', restackAndRecheck);
         this._connect(wm, 'destroy', (_wm, actor) => {
             if (actor && actor.meta_window) {
                 this._untrackWindow(actor.meta_window);
             }
-            recheck();
+            restackAndRecheck();
         });
-        this._connect(wm, 'switch-workspace', recheck);
+        this._connect(wm, 'switch-workspace', restackAndRecheck);
 
         // Attach to all currently open normal windows
         let actors = global.get_window_actors();
@@ -834,6 +873,9 @@ class SnowyController {
         if (!this._isEnabled || this._overlays.length === 0) {
             return;
         }
+
+        // Always keep container pinned strictly above background_actor and below all windows
+        this._restackContainer();
 
         if (this._screenLocked) {
             this._pauseAllImmediate();
