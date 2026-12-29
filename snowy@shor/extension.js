@@ -118,6 +118,7 @@ class SnowyController {
         this._signals = [];
         this._windowSignals = new Map();
         this._screensaverSubId = 0;
+        this._screensaverOwnerSubId = 0;
 
         this._recheckBound = () => this._scheduleOcclusionCheck();
 
@@ -128,7 +129,9 @@ class SnowyController {
         this._pointerY = -10000;
 
         this._occlusionIdleId = 0;
+        this._restackIdleId = 0;
         this._resumeTimeoutId = 0;
+        this._monitorsRebuildTimeoutId = 0;
         this._isEnabled = false;
         this._allPaused = false;
         this._screenLocked = false;
@@ -233,8 +236,12 @@ class SnowyController {
         }
 
         if (prevAllMonitors !== this._config.enableAllMonitors) {
+            if (this._monitorsRebuildTimeoutId) {
+                GLib.source_remove(this._monitorsRebuildTimeoutId);
+                this._monitorsRebuildTimeoutId = 0;
+            }
             this._rebuildMonitorOverlays();
-            this._restackContainer();
+            this._scheduleRestack();
         } else {
             this._pushStaticUniformsAll();
         }
@@ -459,14 +466,60 @@ class SnowyController {
         }
     }
 
+    _scheduleRestack() {
+        if (!this._isEnabled || this._restackIdleId) {
+            return;
+        }
+        this._restackIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._restackIdleId = 0;
+            this._restackContainer();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _scheduleMonitorRebuild() {
+        if (!this._isEnabled) {
+            return;
+        }
+        // Immediately pause rendering while XRandR/KVM DisplayPort topology settles
+        if (this._timeline) {
+            try { this._timeline.pause(); } catch (e) { /* ignore */ }
+        }
+        for (let i = 0; i < this._overlays.length; i++) {
+            this._pauseOverlay(this._overlays[i]);
+        }
+        if (this._monitorsRebuildTimeoutId) {
+            GLib.source_remove(this._monitorsRebuildTimeoutId);
+            this._monitorsRebuildTimeoutId = 0;
+        }
+        this._monitorsRebuildTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+            this._monitorsRebuildTimeoutId = 0;
+            if (!this._isEnabled) {
+                return GLib.SOURCE_REMOVE;
+            }
+            this._rebuildMonitorOverlays();
+            this._restackContainer();
+            this._scheduleOcclusionCheck();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _cancelTimers() {
         if (this._occlusionIdleId) {
             GLib.source_remove(this._occlusionIdleId);
             this._occlusionIdleId = 0;
         }
+        if (this._restackIdleId) {
+            GLib.source_remove(this._restackIdleId);
+            this._restackIdleId = 0;
+        }
         if (this._resumeTimeoutId) {
             GLib.source_remove(this._resumeTimeoutId);
             this._resumeTimeoutId = 0;
+        }
+        if (this._monitorsRebuildTimeoutId) {
+            GLib.source_remove(this._monitorsRebuildTimeoutId);
+            this._monitorsRebuildTimeoutId = 0;
         }
     }
 
@@ -528,14 +581,7 @@ class SnowyController {
                     global.logError('[snowy@shor] remove_effect error: ' + e);
                 }
             }
-            if (ov.effect) {
-                try {
-                    if (typeof ov.effect.run_dispose === 'function') {
-                        ov.effect.run_dispose();
-                    }
-                } catch (e) { /* ignore */ }
-                ov.effect = null;
-            }
+            ov.effect = null;
             if (ov.actor) {
                 try {
                     let parent = ov.actor.get_parent();
@@ -619,13 +665,20 @@ class SnowyController {
     }
 
     _rebuildMonitorOverlays() {
+        // Always pause timeline before tearing down actors/effects to avoid painting mid-rebuild
+        if (this._timeline) {
+            try { this._timeline.pause(); } catch (e) { /* ignore */ }
+        }
         this._destroyOverlays();
         if (!this._container) {
             return;
         }
 
         let monitors = Main.layoutManager.monitors || [];
-        let primaryIdx = Main.layoutManager.primaryIndex || 0;
+        let rawPrimary = Main.layoutManager.primaryIndex;
+        let primaryIdx = (typeof rawPrimary === 'number' && rawPrimary >= 0 && rawPrimary < monitors.length)
+            ? rawPrimary
+            : 0;
         let activeIndices = [];
         let startHidden = this._allPaused || this._screenLocked || !this._config.weatherEnabled;
 
@@ -688,7 +741,7 @@ class SnowyController {
 
     _onFrame() {
         if (!this._isEnabled || !this._config.weatherEnabled || this._allPaused || this._screenLocked ||
-            this._overlays.length === 0) {
+            this._monitorsRebuildTimeoutId || this._overlays.length === 0) {
             return;
         }
 
@@ -882,25 +935,8 @@ class SnowyController {
         }
     }
 
-    _subscribeScreensaver() {
+    _queryScreensaverActive() {
         try {
-            this._screensaverSubId = Gio.DBus.session.signal_subscribe(
-                'org.cinnamon.ScreenSaver',
-                'org.cinnamon.ScreenSaver',
-                'ActiveChanged',
-                '/org/cinnamon/ScreenSaver',
-                null,
-                Gio.DBusSignalFlags.NONE,
-                (_conn, _sender, _path, _iface, _signal, params) => {
-                    try {
-                        let [active] = params.deep_unpack();
-                        this._onScreensaverChanged(!!active);
-                    } catch (e) {
-                        this._log('ScreenSaver ActiveChanged unpack error: ' + e);
-                    }
-                }
-            );
-
             Gio.DBus.session.call(
                 'org.cinnamon.ScreenSaver',
                 '/org/cinnamon/ScreenSaver',
@@ -925,6 +961,58 @@ class SnowyController {
                 }
             );
         } catch (e) {
+            this._log('ScreenSaver GetActive call unavailable: ' + e);
+        }
+    }
+
+    _subscribeScreensaver() {
+        try {
+            this._screensaverSubId = Gio.DBus.session.signal_subscribe(
+                'org.cinnamon.ScreenSaver',
+                'org.cinnamon.ScreenSaver',
+                'ActiveChanged',
+                '/org/cinnamon/ScreenSaver',
+                null,
+                Gio.DBusSignalFlags.NONE,
+                (_conn, _sender, _path, _iface, _signal, params) => {
+                    try {
+                        let [active] = params.deep_unpack();
+                        this._onScreensaverChanged(!!active);
+                    } catch (e) {
+                        this._log('ScreenSaver ActiveChanged unpack error: ' + e);
+                    }
+                }
+            );
+
+            this._screensaverOwnerSubId = Gio.DBus.session.signal_subscribe(
+                'org.freedesktop.DBus',
+                'org.freedesktop.DBus',
+                'NameOwnerChanged',
+                '/org/freedesktop/DBus',
+                'org.cinnamon.ScreenSaver',
+                Gio.DBusSignalFlags.NONE,
+                (_conn, _sender, _path, _iface, _signal, params) => {
+                    if (!this._isEnabled) {
+                        return;
+                    }
+                    try {
+                        let [_name, _oldOwner, newOwner] = params.deep_unpack();
+                        if (!newOwner) {
+                            if (this._screenLocked) {
+                                this._log('ScreenSaver D-Bus owner disappeared; clearing lock state.');
+                                this._onScreensaverChanged(false);
+                            }
+                        } else {
+                            this._queryScreensaverActive();
+                        }
+                    } catch (e) {
+                        this._log('ScreenSaver NameOwnerChanged unpack error: ' + e);
+                    }
+                }
+            );
+
+            this._queryScreensaverActive();
+        } catch (e) {
             this._log('ScreenSaver D-Bus subscription unavailable: ' + e);
         }
     }
@@ -935,6 +1023,12 @@ class SnowyController {
                 Gio.DBus.session.signal_unsubscribe(this._screensaverSubId);
             } catch (e) { /* ignore */ }
             this._screensaverSubId = 0;
+        }
+        if (this._screensaverOwnerSubId) {
+            try {
+                Gio.DBus.session.signal_unsubscribe(this._screensaverOwnerSubId);
+            } catch (e) { /* ignore */ }
+            this._screensaverOwnerSubId = 0;
         }
     }
 
@@ -953,16 +1047,12 @@ class SnowyController {
     }
 
     _connectSignals() {
-        let recheck = this._recheckBound;
-        let restackAndRecheck = () => {
-            this._restackContainer();
-            recheck();
-        };
+        // Always defer restacking & occlusion checks to idle to avoid mutating
+        // global.window_group synchronously inside Muffin stack-sync emissions.
+        let restackAndRecheck = this._recheckBound;
 
         this._connect(Main.layoutManager, 'monitors-changed', () => {
-            this._rebuildMonitorOverlays();
-            this._restackContainer();
-            this._scheduleOcclusionCheck();
+            this._scheduleMonitorRebuild();
         });
 
         let display = global.display;
@@ -975,7 +1065,7 @@ class SnowyController {
             restackAndRecheck();
         });
         this._connect(display, 'notify::focus-window', () => {
-            this._restackContainer();
+            this._scheduleRestack();
         });
         if (!this._connect(display, 'in-fullscreen-changed', restackAndRecheck)) {
             this._connect(screen, 'in-fullscreen-changed', restackAndRecheck);
@@ -1035,6 +1125,9 @@ class SnowyController {
     }
 
     _updateWorkAreas() {
+        if (this._monitorsRebuildTimeoutId) {
+            return;
+        }
         for (let i = 0; i < this._overlays.length; i++) {
             let ov = this._overlays[i];
             let wa = this._getWorkAreaSafe(ov.monitorIndex, ov.monitor);
@@ -1087,7 +1180,7 @@ class SnowyController {
     }
 
     _evaluateOcclusion() {
-        if (!this._isEnabled || this._overlays.length === 0) {
+        if (!this._isEnabled || this._monitorsRebuildTimeoutId || this._overlays.length === 0) {
             return;
         }
 
@@ -1117,41 +1210,45 @@ class SnowyController {
         let winDescs = [];
         let actors = global.get_window_actors();
         for (let j = 0; j < actors.length; j++) {
-            let wActor = actors[j];
-            if (!wActor || !wActor.visible) {
-                continue;
-            }
-            let win = wActor.meta_window;
-            if (!win || win.minimized) {
-                continue;
-            }
-
-            if (activeWorkspace && typeof win.located_on_workspace === 'function') {
-                if (!win.is_on_all_workspaces() && !win.located_on_workspace(activeWorkspace)) {
+            try {
+                let wActor = actors[j];
+                if (!wActor || !wActor.visible) {
                     continue;
                 }
-            }
+                let win = wActor.meta_window;
+                if (!win || win.minimized) {
+                    continue;
+                }
 
-            let isDesktopOrDock = _isIgnoredWindowType(win.get_window_type());
-            let rect = null;
-            try {
-                let r = win.get_frame_rect();
-                rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+                if (activeWorkspace && typeof win.located_on_workspace === 'function') {
+                    if (!win.is_on_all_workspaces() && !win.located_on_workspace(activeWorkspace)) {
+                        continue;
+                    }
+                }
+
+                let isDesktopOrDock = _isIgnoredWindowType(win.get_window_type());
+                let rect = null;
+                try {
+                    let r = win.get_frame_rect();
+                    rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+                } catch (e) {
+                    rect = null;
+                }
+
+                let maxFlags = win.get_maximized();
+                let isMaxBoth = (maxFlags & Meta.MaximizeFlags.BOTH) === Meta.MaximizeFlags.BOTH;
+
+                winDescs.push({
+                    monitorIndex: win.get_monitor(),
+                    isFullscreen: win.is_fullscreen(),
+                    isMaximizedBoth: isMaxBoth,
+                    isVisible: true,
+                    isDesktopOrDock: isDesktopOrDock,
+                    rect: rect
+                });
             } catch (e) {
-                rect = null;
+                // Skip windows transitioning/unmanaging mid-enumeration
             }
-
-            let maxFlags = win.get_maximized();
-            let isMaxBoth = (maxFlags & Meta.MaximizeFlags.BOTH) === Meta.MaximizeFlags.BOTH;
-
-            winDescs.push({
-                monitorIndex: win.get_monitor(),
-                isFullscreen: win.is_fullscreen(),
-                isMaximizedBoth: isMaxBoth,
-                isVisible: true,
-                isDesktopOrDock: isDesktopOrDock,
-                rect: rect
-            });
         }
 
         let result = this._Physics.computeMonitorOcclusion(monitorDescs, winDescs, this._config);
