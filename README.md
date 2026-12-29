@@ -62,3 +62,7 @@ python3 test/validate_shader.py
 python3 test/test_physics.py
 cjs test/test_js_runtime.js   # run on host Linux Mint to execute JS unit tests directly
 ```
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0).
