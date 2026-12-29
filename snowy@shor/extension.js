@@ -556,9 +556,27 @@ class SnowyController {
         this._overlays = [];
     }
 
+    _getMonitorCount() {
+        try {
+            if (global.display && typeof global.display.get_n_monitors === 'function') {
+                return global.display.get_n_monitors();
+            }
+            if (global.screen && typeof global.screen.get_n_monitors === 'function') {
+                return global.screen.get_n_monitors();
+            }
+        } catch (e) {
+            // Fall back to layoutManager
+        }
+        return (Main.layoutManager && Main.layoutManager.monitors)
+            ? Main.layoutManager.monitors.length
+            : 0;
+    }
+
     _getWorkAreaSafe(monitorIndex, monitor) {
         try {
-            if (Main.layoutManager && typeof Main.layoutManager.getWorkAreaForMonitor === 'function') {
+            let nMon = this._getMonitorCount();
+            if (monitorIndex >= 0 && monitorIndex < nMon &&
+                Main.layoutManager && typeof Main.layoutManager.getWorkAreaForMonitor === 'function') {
                 let wa = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
                 if (wa && wa.width > 0 && wa.height > 0) {
                     return { x: wa.x, y: wa.y, width: wa.width, height: wa.height };
@@ -661,6 +679,11 @@ class SnowyController {
         }
 
         this._sim.pruneCursors(activeIndices);
+
+        // Pause timeline cleanly if all DisplayPort monitors briefly disconnect during sleep
+        if (this._overlays.length === 0 && this._timeline) {
+            try { this._timeline.pause(); } catch (e) { /* ignore */ }
+        }
     }
 
     _onFrame() {
@@ -1047,6 +1070,10 @@ class SnowyController {
 
     _isMonitorInFullscreen(monitorIndex) {
         try {
+            let nMon = this._getMonitorCount();
+            if (monitorIndex < 0 || monitorIndex >= nMon) {
+                return false;
+            }
             if (global.display && typeof global.display.get_monitor_in_fullscreen === 'function') {
                 return !!global.display.get_monitor_in_fullscreen(monitorIndex);
             }
